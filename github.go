@@ -291,7 +291,8 @@ func send(client *http.Client, l *limit, req *http.Request, out any) (int, error
 		_, err := io.Copy(w, resp.Body)
 		return resp.StatusCode, err
 	}
-	if out != nil {
+	// An answer of 202 or 204 has nothing in it.
+	if out != nil && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusNoContent {
 		return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 	}
 	return resp.StatusCode, nil

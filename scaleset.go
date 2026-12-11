@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,15 +27,42 @@ import (
 // https://github.com/actions/scaleset, and this speaks it the same way.
 type scaleSet struct {
 	gh     *GitHub
-	name   string   // which names the host and the pool, so that no other pool has it
-	labels []string // what jobs ask for
-	marks  []string // the host's and the pool's names, which are among them
+	name   string        // which names the host and the pool, so that no other pool has it
+	labels []string      // what jobs ask for
+	marks  []string      // the host's and the pool's names, which are among them
+	file   string        // keeps the session's ID, so that a pool that was killed can close it
+	pause  time.Duration // after a session fails, and twice as long each time in a row
 
 	limit   limit // of the Actions service, which has the scale sets
 	auth    sync.Mutex
 	address string    // of the Actions service
 	token   string    // for it
 	expires time.Time // when the token runs out
+
+	mu sync.Mutex
+	id int // GitHub's number for the scale set
+}
+
+// A session is where GitHub sends a scale set's news. A scale set has one,
+// and GitHub opens no second while it lasts.
+type session struct {
+	ID    string `json:"sessionId"`
+	URL   string `json:"messageQueueUrl"`
+	Token string `json:"messageQueueAccessToken"`
+	last  int    // the last message that was dealt with
+}
+
+// A message is the news of some jobs, which come as JSON in its body.
+type message struct {
+	ID   int    `json:"messageId"`
+	Type string `json:"messageType"`
+	Body string `json:"body"`
+}
+
+// A jobMessage says that a job is on offer.
+type jobMessage struct {
+	Type            string `json:"messageType"`
+	RunnerRequestID int64  `json:"runnerRequestId"`
 }
 
 // site is GitHub's web address, which is the API's without its api part.
@@ -112,21 +141,27 @@ func expiry(token string) (time.Time, error) {
 	return time.Unix(int64(claims.Exp), 0), err
 }
 
-// ask calls the Actions service.
-func (s *scaleSet) ask(ctx context.Context, method, path string, query url.Values, body, out any) (int, error) {
-	address, token, err := s.signIn(ctx)
+// prepare makes a call to the Actions service ready. One made with no token
+// carries the one from signIn.
+func (s *scaleSet) prepare(ctx context.Context, method, path string, query url.Values, token string, body any) (*http.Request, error) {
+	address, admin, err := s.signIn(ctx)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	u, err := url.Parse(address)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	q := url.Values{"api-version": {"6.0-preview"}}
 	maps.Copy(q, query)
 	u = u.JoinPath("_apis", path)
 	u.RawQuery = q.Encode()
-	req, err := request(ctx, method, u.String(), "Bearer "+token, body)
+	return request(ctx, method, u.String(), "Bearer "+cmp.Or(token, admin), body)
+}
+
+// ask calls the Actions service.
+func (s *scaleSet) ask(ctx context.Context, method, path string, query url.Values, body, out any) (int, error) {
+	req, err := s.prepare(ctx, method, path, query, "", body)
 	if err != nil {
 		return 0, err
 	}
@@ -299,4 +334,243 @@ func (s *scaleSet) Check(ctx context.Context) (string, error) {
 	}
 	return fmt.Sprintf("%s\nGitHub let this host make and delete a runner scale set.\nThe pool gets its jobs through the runner scale set %s, which %s runner group %d, with the labels %s. Jobs reach it by the pool's labels as before, or by its name, as in\n  runs-on: %s",
 		found, s.name, state, s.gh.GroupID, strings.Join(names(has), ", "), s.name), nil
+}
+
+// Listen keeps a session open to the scale set until ctx is done. Over it
+// GitHub offers jobs, and the scale set takes them while the pool takes
+// more. room tells that, and how many jobs the pool can have at once, which
+// GitHub is told with each wait. That is all a pool of a fixed size needs of
+// a scale set, so the counts that GitHub sends along for growing and
+// shrinking go unread.
+//
+// A session that fails is tried again after a pause, which doubles up to
+// five minutes for as long as it fails.
+func (s *scaleSet) Listen(ctx context.Context, room func() (jobs int, more bool)) {
+	var sess session
+	pause, said := s.pause, ""
+	for ctx.Err() == nil {
+		err := s.hear(ctx, &sess, room)
+		if err == nil {
+			pause, said = s.pause, ""
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		wait := pause
+		if r, ok := errors.AsType[resting](err); ok {
+			wait = time.Until(r.until)
+		} else {
+			pause = min(2*pause, 5*time.Minute)
+		}
+		// A fault that lasts is not said over and over.
+		if said != err.Error() {
+			said = err.Error()
+			slog.Warn("GitHub is sending no news of jobs, and will be asked again", "scale_set", s.name, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := s.close(closing, &sess); err != nil {
+		slog.Warn("could not close the session with GitHub, so the next start closes it", "err", err)
+	}
+}
+
+// hear opens a session if there is none, waits for one message and deals
+// with it.
+func (s *scaleSet) hear(ctx context.Context, sess *session, room func() (jobs int, more bool)) error {
+	if sess.ID == "" {
+		if err := s.open(ctx, sess); err != nil {
+			return err
+		}
+	}
+	jobs, _ := room()
+	var msg *message
+	status, err := s.with(ctx, sess, func() (status int, err error) {
+		msg, status, err = s.receive(ctx, sess, jobs)
+		return status, err
+	})
+	ended := over(status, err)
+	if err == nil && msg != nil {
+		if ended, err = s.take(ctx, sess, msg, room); err == nil {
+			sess.last = msg.ID
+		}
+	}
+	// The next try opens another session, as GitHub's own listener is
+	// started again when it fails.
+	if ended && ctx.Err() == nil {
+		s.close(ctx, sess)
+	}
+	return err
+}
+
+// over reports whether a call failed in a way that its session does not get
+// over, which is any answer of 4xx but one that asks to be left alone.
+func over(status int, err error) bool {
+	return status >= 400 && status < 500 && !errors.As(err, &resting{})
+}
+
+// with makes a call that carries the session's token. The token runs out now
+// and then, so a call that GitHub turns away for it is made once more with
+// another, and no more than once.
+func (s *scaleSet) with(ctx context.Context, sess *session, call func() (int, error)) (int, error) {
+	status, err := call()
+	if status != http.StatusUnauthorized {
+		return status, err
+	}
+	var fresh session
+	if status, err := s.ask(ctx, "PATCH", s.sessionPath(sess.ID), nil, nil, &fresh); err != nil {
+		return status, fmt.Errorf("GitHub did not renew the session\n%w", err)
+	}
+	sess.URL, sess.Token = fresh.URL, fresh.Token
+	return call()
+}
+
+// number is GitHub's for the scale set.
+func (s *scaleSet) number() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id
+}
+
+func (s *scaleSet) sessionPath(id string) string {
+	return fmt.Sprintf("%s/%d/sessions/%s", scaleSets, s.number(), url.PathEscape(id))
+}
+
+// open opens a session to the scale set, which it finds or makes first.
+func (s *scaleSet) open(ctx context.Context, sess *session) error {
+	id, err := s.ensure(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.id = id
+	s.mu.Unlock()
+	// A pool that was killed left its session open, and GitHub keeps
+	// everyone else out for as long as it is.
+	if old, _ := os.ReadFile(s.file); len(old) > 0 {
+		if err := s.close(ctx, &session{ID: strings.TrimSpace(string(old))}); err != nil {
+			return fmt.Errorf("GitHub did not close the session of a pool that was killed\n%w", err)
+		}
+	}
+	host, _ := os.Hostname()
+	var opened session
+	// A pool that stops just now still has to learn of the session, to
+	// close it.
+	status, err := s.ask(context.WithoutCancel(ctx), "POST", fmt.Sprintf("%s/%d/sessions", scaleSets, id), nil, map[string]string{"ownerName": cmp.Or(host, "testpilot")}, &opened)
+	if status == http.StatusConflict {
+		return fmt.Errorf("another program is listening for the scale set %s, or this pool was killed and GitHub has yet to drop its session\n%w", s.name, err)
+	}
+	if err == nil && (opened.ID == "" || opened.URL == "") {
+		err = errors.New("GitHub opened a session without an address")
+	}
+	if err != nil {
+		return err
+	}
+	*sess = opened
+	if s.file != "" {
+		if err := os.WriteFile(s.file, []byte(sess.ID+"\n"), 0o600); err != nil {
+			slog.Warn("the session cannot be remembered, so a pool that is killed waits for GitHub to drop it", "err", err)
+		}
+	}
+	slog.Info("listening for jobs", "scale_set", s.name)
+	return nil
+}
+
+// close ends a session, and forgets it once GitHub has. One that GitHub no
+// longer knows is closed already.
+func (s *scaleSet) close(ctx context.Context, sess *session) error {
+	if sess.ID == "" {
+		return nil
+	}
+	if status, err := s.ask(ctx, "DELETE", s.sessionPath(sess.ID), nil, nil, nil); err != nil && status != http.StatusNotFound {
+		return err
+	}
+	*sess = session{}
+	if s.file != "" {
+		os.Remove(s.file)
+	}
+	return nil
+}
+
+// receive waits for the session's next message. GitHub answers when it has
+// one, or after about a minute with nothing. It gives the scale set no more
+// jobs at once than capacity.
+func (s *scaleSet) receive(ctx context.Context, sess *session, capacity int) (*message, int, error) {
+	u, err := url.Parse(sess.URL)
+	if err != nil {
+		return nil, 0, err
+	}
+	if sess.last > 0 {
+		q := u.Query()
+		q.Set("lastMessageId", strconv.Itoa(sess.last))
+		u.RawQuery = q.Encode()
+	}
+	req, err := request(ctx, "GET", u.String(), "Bearer "+sess.Token, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Accept", "application/json; api-version=6.0-preview")
+	req.Header.Set("X-ScaleSetMaxCapacity", strconv.Itoa(capacity))
+	patient := *s.gh.HTTP
+	patient.Timeout = 2 * time.Minute
+	var msg message
+	status, err := send(&patient, &s.limit, req, &msg)
+	if err != nil || status == http.StatusAccepted {
+		return nil, status, err
+	}
+	return &msg, status, nil
+}
+
+// take deals with a message, and then deletes it, as GitHub sends one again
+// until that is done. It reports whether the session is over. News that
+// cannot be read is not acted on in part, and is not deleted.
+func (s *scaleSet) take(ctx context.Context, sess *session, msg *message, room func() (jobs int, more bool)) (bool, error) {
+	var jobs []jobMessage
+	if msg.Type != "RunnerScaleSetJobMessages" {
+		return true, fmt.Errorf("GitHub sent a message of a kind that is not known, %q", msg.Type)
+	}
+	if msg.Body != "" {
+		if err := json.Unmarshal([]byte(msg.Body), &jobs); err != nil {
+			return true, fmt.Errorf("GitHub sent news of jobs that cannot be read\n%w", err)
+		}
+	}
+	var offered []int64
+	for _, j := range jobs {
+		if j.Type == "JobAvailable" {
+			offered = append(offered, j.RunnerRequestID)
+		}
+	}
+	// A job on offer goes to no runner until the scale set asks for it,
+	// which a pool that takes no more does not. The pool is asked now, as
+	// the wait for this message may have been long.
+	if _, more := room(); len(offered) > 0 && more {
+		status, err := s.with(ctx, sess, func() (int, error) {
+			req, err := s.prepare(ctx, "POST", fmt.Sprintf("%s/%d/acquirejobs", scaleSets, s.number()), nil, sess.Token, offered)
+			if err != nil {
+				return 0, err
+			}
+			return send(s.gh.HTTP, &s.limit, req, nil)
+		})
+		if err != nil {
+			return over(status, err), err
+		}
+	}
+	// A message that is dealt with is deleted even if the pool is stopping.
+	status, err := s.with(ctx, sess, func() (int, error) {
+		u, err := url.Parse(sess.URL)
+		if err != nil {
+			return 0, err
+		}
+		req, err := request(context.WithoutCancel(ctx), "DELETE", u.JoinPath(strconv.Itoa(msg.ID)).String(), "Bearer "+sess.Token, nil)
+		if err != nil {
+			return 0, err
+		}
+		return send(s.gh.HTTP, &s.limit, req, nil)
+	})
+	return over(status, err), err
 }

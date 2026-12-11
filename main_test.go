@@ -40,13 +40,14 @@ type fakeGitHub struct {
 	created int
 	deleted []string
 	busy    bool
-	slow    time.Duration // how long a call takes
-	flying  atomic.Int32  // calls in flight
-	most    int32         // the most there were at once
-	seen    []string      // every call, in order
-	refuse  []refusal     // how the next calls are turned away, one for each
-	hold    chan struct{} // if set, calls not turned away wait until it closes
-	log     string        // what a job printed, if not the usual few lines
+	slow    time.Duration                                     // how long a call takes
+	flying  atomic.Int32                                      // calls in flight
+	most    int32                                             // the most there were at once
+	seen    []string                                          // every call, in order, but those that wait for news
+	refuse  []refusal                                         // how the next calls are turned away, one for each
+	hold    chan struct{}                                     // if set, calls not turned away wait until it closes
+	log     string                                            // what a job printed, if not the usual few lines
+	hook    func(w http.ResponseWriter, r *http.Request) bool // answers in the fake's place, if it wants to
 	fakeActions
 }
 
@@ -59,6 +60,13 @@ type refusal struct {
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.hook != nil && f.hook(w, r) {
+		return
+	}
+	if r.Method == "GET" && r.URL.Path == "/queue" {
+		f.next(w, r)
+		return
+	}
 	flying := f.flying.Add(1)
 	defer f.flying.Add(-1)
 	f.mu.Lock()
