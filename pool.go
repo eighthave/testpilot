@@ -174,6 +174,19 @@ func (p *pool) turn(ctx context.Context) (done func(), err error) {
 	}
 }
 
+// room returns how many jobs the pool can have at once right now, and whether
+// it takes any more. A slot that failed or waits has no runner for one, and
+// a pool that drains has only the jobs that are running.
+func (p *pool) room() (jobs int, more bool) {
+	draining := p.draining.Err() != nil
+	for _, s := range p.get() {
+		if s.State == "busy" || !draining && (s.State == "starting" || s.State == "idle") {
+			jobs++
+		}
+	}
+	return jobs, !draining && jobs > 0
+}
+
 // errRunning ends the error of a pool that has another of its name.
 var errRunning = errors.New("is already running")
 
@@ -196,6 +209,13 @@ func (p *pool) run(ctx context.Context) error {
 		p.keeps = true
 		// A pool that drains lets every machine go.
 		go func() { <-p.draining.Done(); p.settle() }()
+	}
+	if l, ok := p.svc.(listener); ok {
+		// It outlasts the slots, to hear how their last jobs ended.
+		hearing, stop := context.WithCancel(context.WithoutCancel(ctx))
+		done := make(chan struct{})
+		go func() { l.Listen(hearing, p.room); close(done) }()
+		defer func() { stop(); <-done }()
 	}
 	var wg sync.WaitGroup
 	for n := range p.cfg.Size {

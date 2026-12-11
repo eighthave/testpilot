@@ -201,6 +201,37 @@ func TestOnce(t *testing.T) {
 	}
 }
 
+// GitHub is asked how long a job waited, and whether it has a newer runner.
+// A runner whose job is done is gone by itself, and one without a job is
+// deleted.
+func TestCallsForAJob(t *testing.T) {
+	fake := &fakeGitHub{}
+	cfg := testConfig(writeScript(t,
+		`echo "Current runner version: '2.338.2'"; echo "Running job: test"; echo "::testpilot:: REPOSITORY=acme/api"; echo "::testpilot:: RUN_ID=42"; echo "::testpilot:: RUN_ATTEMPT=1"; echo "Job test completed with result: Succeeded"`,
+		`"Current runner version: '2.338.2'"; "Running job: test"; "::testpilot:: REPOSITORY=acme/api"; "::testpilot:: RUN_ID=42"; "::testpilot:: RUN_ATTEMPT=1"; "Job test completed with result: Succeeded"`))
+	cfg.LogDir = t.TempDir()
+	p := newPool(cfg, newGitHub(t, fake))
+	if err := once(t, p, "srv-a-linux-0-abc", 0); err != nil {
+		t.Fatal(err)
+	}
+	p.cfg.Run = writeScript(t, "exit 0", "exit 0")
+	once(t, p, "srv-a-linux-0-def", 0)
+	want := []string{
+		"POST /app/installations/42/access_tokens",
+		"POST /orgs/acme/actions/runners/generate-jitconfig",
+		"GET /repos/acme/api/actions/runs/42/attempts/1/jobs",
+		"GET /orgs/acme/actions/runners/downloads",
+		"POST /orgs/acme/actions/runners/generate-jitconfig",
+		"DELETE /orgs/acme/actions/runners/2",
+	}
+	if !slices.Equal(fake.seen, want) {
+		t.Errorf("GitHub was called with\n%s\nwant\n%s", strings.Join(fake.seen, "\n"), strings.Join(want, "\n"))
+	}
+	if runs, _ := recentRuns(cfg.LogDir, 10); len(runs) != 2 || runs[0].QueueMS == nil || *runs[0].QueueMS != 304000 || runs[1].QueueMS != nil {
+		t.Errorf("the runs are %+v", runs)
+	}
+}
+
 // A pool that starts or stops does not send its service a call for every
 // slot at once.
 func TestCallLimit(t *testing.T) {

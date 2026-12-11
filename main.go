@@ -173,8 +173,12 @@ func check(args []string) error {
 // bootOne boots one machine and waits for its runner to connect.
 // The runner carries only a label no workflow asks for, so it never takes a
 // job, and it uses the slot after the pool's last, so it can run beside the
-// pool.
+// pool. A service whose runners get jobs whatever their labels are names
+// another to make this one.
 func bootOne(cfg config, svc service) error {
+	if i, ok := svc.(idler); ok {
+		svc = i.Idle()
+	}
 	fmt.Println("\nBooting one machine to see its runner connect. This can take a few minutes.")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
