@@ -49,6 +49,7 @@ var settings = []setting{
 	{"GITHUB_APP_KEY", "", "path to the App's private key"},
 	{"GITHUB_RUNNER_GROUP_ID", "1", "runner group that new runners join"},
 	{"GITHUB_API", "https://api.github.com", "API address, for GitHub Enterprise Server"},
+	{"GITHUB_SCALE_SET", "off", "on to get jobs through a runner scale set, which jobs then name in runs-on"},
 	{"POOL", "", "name of this pool, used in runner names"},
 	{"SIZE", "1", "number of runners to keep alive"},
 	{"LABELS", "", "runner labels, separated by commas, with self-hosted, the host and the pool added"},
@@ -81,7 +82,8 @@ var poolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 func load(vars map[string]string) (config, service, error) {
 	e := env{vars: vars}
-	cfg, svc := e.config(), e.service()
+	cfg := e.config()
+	svc := e.service(cfg)
 	if e.errs != nil {
 		e.fail("Run testpilot config to see every setting.")
 	}
@@ -174,8 +176,8 @@ func hostName() string {
 // logDir is where the pools that share these settings keep their logs.
 func logDir(vars map[string]string) string { return cmp.Or(vars["LOG_DIR"], "logs") }
 
-// service builds the service the settings choose.
-func (e *env) service() service {
+// service builds the service the settings choose, for a pool.
+func (e *env) service(cfg config) service {
 	path := e.str("SERVICE")
 	if path != "github" {
 		if err := findProgram(path); err != nil {
@@ -187,6 +189,19 @@ func (e *env) service() service {
 		}
 		return s
 	}
+	gh := e.github()
+	switch e.str("GITHUB_SCALE_SET") {
+	case "on":
+		return newScaleSet(gh, cfg)
+	case "off":
+	default:
+		e.fail("GITHUB_SCALE_SET must be on or off")
+	}
+	return gh
+}
+
+// github builds GitHub from its settings.
+func (e *env) github() *GitHub {
 	gh := &GitHub{
 		API:       strings.TrimRight(e.str("GITHUB_API"), "/"),
 		Target:    e.str("GITHUB_TARGET"),

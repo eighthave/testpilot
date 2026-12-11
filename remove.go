@@ -131,7 +131,7 @@ func survey() *removal {
 
 	vars, _ := readFiles([]string{filepath.Join(hostEtc, "host.env")})
 	e := env{vars: vars}
-	svc := e.service()
+	svc := e.service(config{Host: hostName()})
 	// A pool deletes its runners as it stops, but not the ones that an
 	// earlier crash left. A script is asked about those now, while it and
 	// its settings are still here.
@@ -141,7 +141,11 @@ func survey() *removal {
 			return nil
 		})
 	}
-	if g, ok := svc.(*GitHub); ok && g.InstallID != "" {
+	g, _ := svc.(*GitHub)
+	if s, ok := svc.(*scaleSet); ok {
+		g = s.gh
+	}
+	if g != nil && g.InstallID != "" {
 		r.add("the App's installation on GitHub, for "+g.Target, func() (err error) {
 			if e.errs != nil {
 				return errors.Join(e.errs...)

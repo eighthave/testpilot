@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,9 @@ import (
 
 // A scaleSet is a runner scale set, which is GitHub's other way to hand out
 // jobs, and the one its own Actions Runner Controller uses. It has a name and
-// the pool's labels, and its runners are made through it.
+// the pool's labels, and its runners are made through it. The pool keeps one
+// session open to it, over which GitHub offers jobs and says which started
+// and ended, and on which runners, so that nothing is looked up for a job.
 //
 // GitHub publishes the protocol as a Go client, at
 // https://github.com/actions/scaleset, and this speaks it the same way.
@@ -38,8 +41,18 @@ type scaleSet struct {
 	token   string    // for it
 	expires time.Time // when the token runs out
 
-	mu sync.Mutex
-	id int // GitHub's number for the scale set
+	mu      sync.Mutex
+	id      int               // GitHub's number for the scale set
+	runners map[string]*heard // what GitHub said of each runner's job
+}
+
+// newScaleSet returns the scale set of a pool.
+func newScaleSet(g *GitHub, cfg config) *scaleSet {
+	s := &scaleSet{gh: g, name: mark + cfg.Host + "." + cfg.Pool, labels: cfg.Labels, pause: 10 * time.Second, runners: map[string]*heard{}}
+	if cfg.LogDir != "" {
+		s.file = filepath.Join(cfg.LogDir, cfg.Pool+".session")
+	}
+	return s
 }
 
 // A session is where GitHub sends a scale set's news. A scale set has one,
@@ -58,10 +71,26 @@ type message struct {
 	Body string `json:"body"`
 }
 
-// A jobMessage says that a job is on offer.
+// A jobMessage says that a job is on offer, or that it started on a runner
+// or ended there.
 type jobMessage struct {
-	Type            string `json:"messageType"`
-	RunnerRequestID int64  `json:"runnerRequestId"`
+	Type             string    `json:"messageType"`
+	RunnerRequestID  int64     `json:"runnerRequestId"`
+	RunnerName       string    `json:"runnerName"`
+	Result           string    `json:"result"`
+	OwnerName        string    `json:"ownerName"`
+	RepositoryName   string    `json:"repositoryName"`
+	JobDisplayName   string    `json:"jobDisplayName"`
+	WorkflowRunID    int64     `json:"workflowRunId"`
+	EventName        string    `json:"eventName"`
+	QueueTime        time.Time `json:"queueTime"`
+	RunnerAssignTime time.Time `json:"runnerAssignTime"`
+}
+
+// A heard is the last thing GitHub said of the job a runner took.
+type heard struct {
+	jobMessage
+	over chan struct{} // closed when the job has ended
 }
 
 // site is GitHub's web address, which is the API's without its api part.
@@ -227,8 +256,14 @@ func names(labels []label) []string {
 
 // ensure finds the scale set, or makes it. One whose labels are not the
 // pool's is made anew, as GitHub goes by the labels a scale set was made
-// with.
-func (s *scaleSet) ensure(ctx context.Context) (int, error) {
+// with. The listener and the slots all ask, and only again makes it look
+// once more.
+func (s *scaleSet) ensure(ctx context.Context, again bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.id != 0 && !again {
+		return s.id, nil
+	}
 	id, has, err := s.find(ctx, s.name)
 	if err != nil {
 		return 0, err
@@ -246,6 +281,7 @@ func (s *scaleSet) ensure(ctx context.Context) (int, error) {
 		}
 		slog.Info("the runner scale set on GitHub is ready", "scale_set", s.name, "runner_group", s.gh.GroupID)
 	}
+	s.id = id
 	return id, nil
 }
 
@@ -437,13 +473,11 @@ func (s *scaleSet) sessionPath(id string) string {
 
 // open opens a session to the scale set, which it finds or makes first.
 func (s *scaleSet) open(ctx context.Context, sess *session) error {
-	id, err := s.ensure(ctx)
+	// It is looked for again, as it may have been deleted since.
+	id, err := s.ensure(ctx, true)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.id = id
-	s.mu.Unlock()
 	// A pool that was killed left its session open, and GitHub keeps
 	// everyone else out for as long as it is.
 	if old, _ := os.ReadFile(s.file); len(old) > 0 {
@@ -535,8 +569,11 @@ func (s *scaleSet) take(ctx context.Context, sess *session, msg *message, room f
 	}
 	var offered []int64
 	for _, j := range jobs {
-		if j.Type == "JobAvailable" {
+		switch j.Type {
+		case "JobAvailable":
 			offered = append(offered, j.RunnerRequestID)
+		case "JobStarted", "JobCompleted":
+			s.note(j)
 		}
 	}
 	// A job on offer goes to no runner until the scale set asks for it,
@@ -567,4 +604,117 @@ func (s *scaleSet) take(ctx context.Context, sess *session, msg *message, room f
 		return send(s.gh.HTTP, &s.limit, req, nil)
 	})
 	return over(status, err), err
+}
+
+// note keeps what GitHub said of a job, if one of the pool's runners has it.
+func (s *scaleSet) note(j jobMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.runners[j.RunnerName]
+	if h == nil {
+		return
+	}
+	select {
+	case <-h.over:
+		return // a message can come twice
+	default:
+	}
+	h.jobMessage = j
+	if j.Type == "JobCompleted" {
+		close(h.over)
+	}
+}
+
+// Start registers a runner in the scale set. It has the scale set's labels,
+// whatever labels are asked for.
+func (s *scaleSet) Start(ctx context.Context, name string, _ []string) (runner, error) {
+	id, err := s.ensure(ctx, false)
+	if err != nil {
+		return runner{}, err
+	}
+	// GitHub may speak of the runner before it is known here.
+	s.mu.Lock()
+	s.runners[mark+name] = &heard{over: make(chan struct{})}
+	s.mu.Unlock()
+	var out struct {
+		Runner struct {
+			ID int64 `json:"id"`
+		} `json:"runner"`
+		JIT string `json:"encodedJITConfig"`
+	}
+	body := map[string]string{"name": mark + name, "workFolder": "_work"}
+	_, err = s.ask(ctx, "POST", fmt.Sprintf("%s/%d/generatejitconfig", scaleSets, id), nil, body, &out)
+	if err == nil && out.JIT == "" {
+		err = errors.New("GitHub returned an empty runner configuration")
+	}
+	if err != nil {
+		s.mu.Lock()
+		delete(s.runners, mark+name)
+		s.mu.Unlock()
+		return runner{}, err
+	}
+	return runner{name: name, id: out.Runner.ID, key: out.JIT}, nil
+}
+
+// Stop removes a runner, and forgets it. GitHub refuses if it is running a
+// job.
+func (s *scaleSet) Stop(ctx context.Context, r runner) error {
+	s.mu.Lock()
+	delete(s.runners, mark+r.name)
+	s.mu.Unlock()
+	status, err := s.ask(ctx, "DELETE", fmt.Sprintf("distributedtask/pools/0/agents/%d", r.id), nil, nil, nil)
+	if status == http.StatusNotFound || err != nil && strings.Contains(err.Error(), "AgentNotFoundException") {
+		return nil
+	}
+	return err
+}
+
+// Idle returns GitHub without the scale set. A runner made there gets a job
+// only if one asks for its labels.
+func (s *scaleSet) Idle() service { return s.gh }
+
+// newsWait is how long GitHub has to say that a job ended, once its machine
+// is gone. Only the tests change it.
+var newsWait = 10 * time.Second
+
+// Heard adds what GitHub said of a runner's job to its record, and forgets
+// the runner. What the machine said of its job stands, and GitHub fills in
+// the rest. GitHub removes a runner by itself once its job is done.
+func (s *scaleSet) Heard(ctx context.Context, rec *record, done bool) bool {
+	s.mu.Lock()
+	h := s.runners[mark+rec.Runner]
+	s.mu.Unlock()
+	if h == nil {
+		return done
+	}
+	if done {
+		// The news can come a moment after the machine is gone.
+		select {
+		case <-h.over:
+		case <-ctx.Done():
+		case <-time.After(newsWait):
+		}
+	}
+	s.mu.Lock()
+	j := h.jobMessage
+	delete(s.runners, mark+rec.Runner)
+	s.mu.Unlock()
+	if rec.Repository == "" && j.RepositoryName != "" {
+		rec.Repository = j.OwnerName + "/" + j.RepositoryName
+	}
+	if rec.RunID == "" && j.WorkflowRunID != 0 {
+		rec.RunID = strconv.FormatInt(j.WorkflowRunID, 10)
+	}
+	if rec.RunURL == "" && rec.Repository != "" && rec.RunID != "" {
+		rec.RunURL = s.gh.site() + "/" + rec.Repository + "/actions/runs/" + rec.RunID
+	}
+	rec.Job, rec.Event, rec.Result = cmp.Or(rec.Job, j.JobDisplayName), cmp.Or(rec.Event, j.EventName), cmp.Or(rec.Result, j.Result)
+	if !j.QueueTime.IsZero() && !j.RunnerAssignTime.IsZero() {
+		ms := max(0, j.RunnerAssignTime.Sub(j.QueueTime).Milliseconds())
+		rec.QueueMS = &ms
+	}
+	if rec.RunID != "" {
+		s.gh.warnOld(ctx, rec.Version)
+	}
+	return done || j.Type == "JobCompleted"
 }

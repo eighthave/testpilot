@@ -110,13 +110,13 @@ func findRun(vars map[string]string, name string, fits func(record) bool) (recor
 func jobLines(vars map[string]string, rec record, n int) []string {
 	if rec.RunID != "" && cmp.Or(vars["SERVICE"], "github") == "github" {
 		e := env{vars: vars}
-		svc := e.service()
+		gh := e.github()
 		err := errors.Join(e.errs...)
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			t := &tail{n: n, upTo: "##[error]"}
-			if err = svc.(*GitHub).JobLog(ctx, rec, t); err == nil {
+			if err = gh.JobLog(ctx, rec, t); err == nil {
 				return t.last()
 			}
 		}
