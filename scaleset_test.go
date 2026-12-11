@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,6 +41,7 @@ type fakeActions struct {
 	polls    int              // times the listener asked for news
 	acquired []int64          // the jobs on offer that were asked for
 	capacity string           // how many jobs the listener last said the pool takes
+	jobs     bool             // whether every runner of a scale set gets a job
 }
 
 type fakeSet struct {
@@ -162,6 +166,30 @@ func (f *fakeGitHub) actions(w http.ResponseWriter, r *http.Request) bool {
 		}
 	case auth != "Bearer "+f.admin:
 		http.Error(w, "bad token", http.StatusUnauthorized)
+	case r.Method == "POST" && part[3] == "generatejitconfig" && set != nil:
+		var body struct{ Name, WorkFolder string }
+		json.NewDecoder(r.Body).Decode(&body)
+		if !strings.HasPrefix(body.Name, mark) || body.WorkFolder != "_work" {
+			bad("the runner is not well formed")
+			return true
+		}
+		f.created++
+		if f.jobs {
+			job := map[string]any{"runnerName": body.Name, "runnerRequestId": f.created, "ownerName": "acme", "repositoryName": "api", "jobDisplayName": "test", "workflowRunId": 42,
+				"eventName": "push", "queueTime": "2026-12-09T23:10:32Z", "runnerAssignTime": "2026-12-09T23:15:36Z"}
+			started, ended := maps.Clone(job), maps.Clone(job)
+			started["messageType"], ended["messageType"], ended["result"] = "JobStarted", "JobCompleted", "failed"
+			f.news(started)
+			f.news(ended)
+		}
+		reply(map[string]any{"runner": map[string]any{"id": f.created, "name": body.Name}, "encodedJITConfig": fmt.Sprint("JIT-", set.id, "-", body.Name)})
+	case r.Method == "DELETE" && strings.HasPrefix(path, "distributedtask/pools/0/agents/"):
+		f.deleted = append(f.deleted, r.URL.Path)
+		if f.busy {
+			http.Error(w, `{"typeName": "GitHub.Actions.Runtime.JobStillRunningException", "message": "the runner has a job"}`, http.StatusBadRequest)
+			return true
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == "POST" && part[3] == "sessions" && part[4] == "" && set != nil:
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)
@@ -240,7 +268,7 @@ func (f *fakeGitHub) actions(w http.ResponseWriter, r *http.Request) bool {
 
 // testScaleSet is the scale set of the pool linux on the host srv-a.
 func testScaleSet(gh *GitHub) *scaleSet {
-	return &scaleSet{gh: gh, name: "testpilot-srv-a.linux", labels: []string{"self-hosted", "srv-a", "linux", "x64"}, marks: []string{"srv-a", "linux"}}
+	return newScaleSet(gh, config{Host: "srv-a", Pool: "linux", Labels: []string{"self-hosted", "srv-a", "linux", "x64"}})
 }
 
 // The Actions service is signed in to once, and again when it says the token
@@ -291,7 +319,7 @@ func TestScaleSetEnsure(t *testing.T) {
 		return strings.Join(names(has), ",")
 	}
 	for range 2 {
-		if id, err := s.ensure(ctx); id != 1 || err != nil {
+		if id, err := s.ensure(ctx, true); id != 1 || err != nil {
 			t.Fatalf("ensure gave %d, %v", id, err)
 		}
 	}
@@ -302,12 +330,12 @@ func TestScaleSetEnsure(t *testing.T) {
 	// The order and case of the labels do not matter.
 	s.labels = []string{"X64", "linux", "Srv-A", "Self-Hosted"}
 	calls := fake.calls()
-	if id, err := s.ensure(ctx); id != 1 || err != nil || fake.calls() != calls+1 {
+	if id, err := s.ensure(ctx, true); id != 1 || err != nil || fake.calls() != calls+1 {
 		t.Errorf("ensure gave %d, %v after %d calls, want only the one that looks", id, err, fake.calls()-calls)
 	}
 	// Other labels make it anew, as GitHub goes by those it was made with.
 	s.labels = []string{"self-hosted", "srv-a", "linux", "vm"}
-	if id, err := s.ensure(ctx); id != 2 || err != nil || len(fake.sets) != 1 || labels() != "linux,self-hosted,srv-a,testpilot-srv-a.linux,vm" {
+	if id, err := s.ensure(ctx, true); id != 2 || err != nil || len(fake.sets) != 1 || labels() != "linux,self-hosted,srv-a,testpilot-srv-a.linux,vm" {
 		t.Errorf("ensure gave %d, %v, and the labels are %s", id, err, labels())
 	}
 
@@ -325,7 +353,7 @@ func TestScaleSetForeign(t *testing.T) {
 	fake.sets = map[string]*fakeSet{"testpilot-srv-a.linux": {id: 7, labels: []label{{"testpilot-srv-a.linux", "System"}}}, "testpilot-srv-a.linux-2": {id: 8}}
 	fake.made = 8
 	s := testScaleSet(newGitHub(t, fake))
-	if id, err := s.ensure(t.Context()); id != 0 || err == nil || !strings.Contains(err.Error(), "made by another program") {
+	if id, err := s.ensure(t.Context(), true); id != 0 || err == nil || !strings.Contains(err.Error(), "made by another program") {
 		t.Errorf("ensure gave %d, %v", id, err)
 	}
 	if err := s.drop(t.Context()); err == nil || len(fake.sets) != 2 || fake.made != 8 {
@@ -339,7 +367,7 @@ func TestScaleSetLabelsDropped(t *testing.T) {
 	fake := &fakeGitHub{}
 	fake.strict = true
 	s := testScaleSet(newGitHub(t, fake))
-	if id, err := s.ensure(t.Context()); id != 1 || err != nil || !strings.Contains(logged.String(), "jobs must ask for it by its name") {
+	if id, err := s.ensure(t.Context(), true); id != 1 || err != nil || !strings.Contains(logged.String(), "jobs must ask for it by its name") {
 		t.Errorf("ensure gave %d, %v, and logged\n%s", id, err, logged)
 	}
 }
@@ -355,12 +383,12 @@ func TestScaleSetCheck(t *testing.T) {
 	if fake.made != 1 || len(fake.sets) != 0 || !slices.Equal(fake.deleted, []string{"/tenant/_apis/runtime/runnerscalesets/1"}) {
 		t.Errorf("Check made %d scale sets, left %v, and deleted %v", fake.made, fake.sets, fake.deleted)
 	}
-	s.ensure(t.Context())
+	s.ensure(t.Context(), true)
 	if found, err := s.Check(t.Context()); err != nil || !strings.Contains(found, "which is in runner group 1, with the labels") {
 		t.Errorf("Check = %q, %v", found, err)
 	}
 	// One that GitHub will not let make a scale set fails.
-	fake.forbid = true
+	fake.locked(func() { fake.forbid = true })
 	if _, err := s.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "did not let this host make and delete the runner scale set testpilot-srv-a.linux.check") {
 		t.Errorf("Check gave %v", err)
 	}
@@ -597,5 +625,232 @@ func TestListenTaken(t *testing.T) {
 	stop()
 	if strings.Count(logged.String(), "another program is listening") != 1 {
 		t.Errorf("the log is\n%s", logged)
+	}
+}
+
+// rest returns the calls to GitHub's API, without those to its Actions
+// service.
+func (f *fakeGitHub) rest() []string {
+	return slices.DeleteFunc(slices.Clone(f.seen), func(call string) bool {
+		return strings.Contains(call, " /tenant/") || strings.Contains(call, " /queue/")
+	})
+}
+
+// A pool with a scale set hears of its jobs, and looks nothing up.
+func TestScaleSetPool(t *testing.T) {
+	fake := &fakeGitHub{}
+	fake.jobs = true
+	gh := newGitHub(t, fake)
+	s := testScaleSet(gh)
+	listening(t, s, 1, true)
+	// The machine says that a job began and ended, and nothing else of it.
+	cfg := testConfig(writeScript(t, `echo "Current runner version: '2.338.2'"; echo "Listening for Jobs"; echo "Running job: test"; echo "Job test completed with result: Succeeded"`,
+		`"Current runner version: '2.338.2'"; "Listening for Jobs"; "Running job: test"; "Job test completed with result: Succeeded"`))
+	cfg.LogDir = t.TempDir()
+	p := newPool(cfg, s)
+	if err := once(t, p, "srv-a-linux-0-abc", 0); err != nil {
+		t.Fatal(err)
+	}
+	// GitHub forgets the session, and the next job is heard of over another.
+	fake.locked(func() { fake.session, fake.token = "", "" })
+	if err := once(t, p, "srv-a-linux-0-def", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	runs, _ := recentRuns(cfg.LogDir, 10)
+	if len(runs) != 2 {
+		t.Fatalf("the runs are %+v", runs)
+	}
+	for _, rec := range runs {
+		if rec.Repository != "acme/api" || rec.Job != "test" || rec.RunID != "42" || rec.Event != "push" || rec.Result != "Succeeded" || rec.RunURL != gh.API+"/acme/api/actions/runs/42" {
+			t.Errorf("record %+v", rec)
+		}
+		if rec.QueueMS == nil || *rec.QueueMS != 304000 {
+			t.Errorf("queue_ms %v, want 304000", rec.QueueMS)
+		}
+	}
+	fake.locked(func() {
+		// The first three sign in to the Actions service, once an hour, and
+		// the last looks for a newer runner, once a day.
+		want := []string{
+			"POST /app/installations/42/access_tokens",
+			"POST /orgs/acme/actions/runners/registration-token",
+			"POST /actions/runner-registration",
+			"GET /orgs/acme/actions/runners/downloads",
+		}
+		if !slices.Equal(fake.rest(), want) {
+			t.Errorf("GitHub's API was called with\n%s\nwant\n%s", strings.Join(fake.rest(), "\n"), strings.Join(want, "\n"))
+		}
+		if fake.created != 2 || fake.sessions != 2 || len(fake.deleted) != 0 || len(s.runners) != 0 {
+			t.Errorf("GitHub made %d runners in %d sessions and deleted %v, and %d runners are remembered", fake.created, fake.sessions, fake.deleted, len(s.runners))
+		}
+	})
+}
+
+// News of a job's end can come after its machine is gone, and is waited for
+// a while. Without it, the machine's word that the job ended is enough.
+func TestScaleSetLateNews(t *testing.T) {
+	defer func(d time.Duration) { newsWait = d }(newsWait)
+	fake := &fakeGitHub{}
+	s := testScaleSet(newGitHub(t, fake))
+	listening(t, s, 1, true)
+	if _, err := s.Start(t.Context(), "late", nil); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		fake.locked(func() {
+			fake.news(map[string]any{"messageType": "JobCompleted", "runnerName": "testpilot-late", "result": "canceled", "workflowRunId": 9})
+		})
+	}()
+	rec := record{Runner: "late"}
+	if removed := s.Heard(t.Context(), &rec, true); !removed || rec.Result != "canceled" || rec.RunID != "9" {
+		t.Errorf("Heard gave %v, and the record %+v", removed, rec)
+	}
+
+	// GitHub may say that a job ended when its machine did not.
+	s.Start(t.Context(), "cut", nil)
+	fake.locked(func() { fake.news(map[string]any{"messageType": "JobCompleted", "runnerName": "testpilot-cut"}) })
+	fake.wait(t, "the message deleted", func() bool { return len(fake.queue) == 0 })
+	if !s.Heard(t.Context(), &record{Runner: "cut"}, false) {
+		t.Error("a runner whose job GitHub ended is still to be removed")
+	}
+
+	newsWait = 50 * time.Millisecond
+	for _, done := range []bool{true, false} {
+		s.Start(t.Context(), "never", nil)
+		start := time.Now()
+		rec = record{Runner: "never"}
+		if removed := s.Heard(t.Context(), &rec, done); removed != done || rec.Result != "" || (time.Since(start) >= newsWait) != done {
+			t.Errorf("with no news Heard gave %v after %v, and the record %+v", removed, time.Since(start), rec)
+		}
+	}
+}
+
+// A runner of a scale set that never got a job is taken off GitHub, and one
+// with a job is not.
+func TestScaleSetIdleRunner(t *testing.T) {
+	fake := &fakeGitHub{}
+	s := testScaleSet(newGitHub(t, fake))
+	// No listener has found the scale set yet, so the runner's slot does.
+	if err := once(t, newPool(testConfig(writeScript(t, "exit 0", "exit 0")), s), "idle", 0); err != errNoJob {
+		t.Errorf("a runner that took no job gave %v, want %v", err, errNoJob)
+	}
+	agent := "/tenant/_apis/distributedtask/pools/0/agents/1"
+	if !slices.Equal(fake.deleted, []string{agent}) || fake.made != 1 || len(s.runners) != 0 {
+		t.Errorf("deleted %v, want the one runner", fake.deleted)
+	}
+	fake.busy = true
+	if s.Stop(t.Context(), runner{id: 1}) == nil {
+		t.Error("stopped a runner that has a job")
+	}
+	// The scale set is looked for once, however many runners it gets.
+	s.Start(t.Context(), "next", nil)
+	if looks := slices.DeleteFunc(fake.seen, func(call string) bool { return call != "GET /tenant/_apis/"+scaleSets }); len(looks) != 1 {
+		t.Errorf("the scale set was looked for %d times, want 1", len(looks))
+	}
+}
+
+// GITHUB_SCALE_SET is all a pool needs to get its jobs the other way. It
+// listens for as long as it runs, and closes its session when it stops.
+func TestScaleSetSetting(t *testing.T) {
+	// The path of a socket must be short.
+	t.Chdir(t.TempDir())
+	fake := &fakeGitHub{}
+	gh := newGitHub(t, fake)
+	os.WriteFile("app.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(gh.Key)}), 0o600)
+	vars := map[string]string{
+		"GITHUB_API": gh.API, "GITHUB_TARGET": "acme", "GITHUB_APP_ID": "1", "GITHUB_INSTALLATION_ID": "42", "GITHUB_APP_KEY": "app.pem",
+		"GITHUB_SCALE_SET": "on", "POOL": "linux", "LABELS": "x64", "SIZE": "2", "LOG_DIR": ".",
+		"RUN": writeScript(t, `echo "Listening for Jobs"; exec sleep 60`, `"Listening for Jobs"; Start-Sleep 60`),
+	}
+	cfg, svc, err := load(vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "testpilot-" + cfg.Host + ".linux"
+	if s := svc.(*scaleSet); s.name != name || !slices.Equal(s.labels, cfg.Labels) || !slices.Contains(s.labels, "x64") || s.file != "linux.session" {
+		t.Fatalf("the scale set is %+v", s)
+	}
+	if found, err := svc.Check(t.Context()); err != nil || !strings.Contains(found, name+", which will be made") {
+		t.Errorf("Check = %q, %v", found, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- newPool(cfg, svc).run(ctx) }()
+	fake.wait(t, "two runners and a session", func() bool { return fake.created == 2 && fake.session != "" && fake.capacity == "2" })
+	fake.locked(func() {
+		if set := fake.sets[name]; len(fake.sets) != 1 || set == nil || !slices.Equal(names(set.labels), names(labelsOf(slices.Concat(cfg.Labels, []string{name})))) {
+			t.Errorf("the scale sets are %v", fake.sets)
+		}
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	fake.locked(func() {
+		if _, err := os.Stat("linux.session"); fake.session != "" || err == nil || len(fake.deleted) != 3 || !strings.HasSuffix(fake.deleted[0], scaleSets+"/1") || len(fake.sets) != 1 {
+			t.Errorf("after a stop the session is %q, %v was deleted and the scale sets are %v", fake.session, fake.deleted, fake.sets)
+		}
+	})
+
+	// The setting is on or off, and a script for a service does not read it.
+	vars["GITHUB_SCALE_SET"] = "linux-x64"
+	if _, _, err := load(vars); err == nil || !strings.Contains(err.Error(), "GITHUB_SCALE_SET must be on or off") {
+		t.Errorf("a scale set that is given a name gave %v", err)
+	}
+	vars["SERVICE"] = vars["RUN"]
+	if _, svc, err := load(vars); err != nil || svc.(*script) == nil {
+		t.Errorf("with a script for a service, load gave %v", err)
+	}
+}
+
+// A pool takes no more jobs than it can run. One that drains takes none,
+// though a runner of its own still waits, and nor does one whose machines
+// all fail. One whose machines are all busy takes what GitHub offers.
+func TestScaleSetRoom(t *testing.T) {
+	for name, c := range map[string]struct{ sh, ps1, states, jobs string }{
+		"drains": {`echo "Listening for Jobs"; [ $TESTPILOT_SLOT = 0 ] && exec sleep 60; echo "Running job: x"; exec sleep 60`,
+			`"Listening for Jobs"; if ($env:TESTPILOT_SLOT -eq 0) { Start-Sleep 60; exit }; "Running job: x"; Start-Sleep 60`, "idle busy", "1"},
+		"fails":   {"exit 1", "exit 1", "failed failed", "0"},
+		"is full": {`echo "Listening for Jobs"; echo "Running job: x"; exec sleep 60`, `"Listening for Jobs"; "Running job: x"; Start-Sleep 60`, "busy busy", "2"},
+	} {
+		// GitHub will not let go of a runner, so the one that waits stays.
+		fake := &fakeGitHub{busy: true}
+		s := testScaleSet(newGitHub(t, fake))
+		s.pause = 10 * time.Millisecond
+		cfg := testConfig(writeScript(t, c.sh, c.ps1))
+		cfg.Size, cfg.Retry = 2, time.Minute
+		p := newPool(cfg, s)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- p.run(ctx) }()
+		for p.get()[0].State+" "+p.get()[1].State != c.states {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if name == "drains" {
+			p.drain()
+		}
+		fake.locked(func() { fake.news(available) })
+		fake.wait(t, "the message deleted by a pool that "+name, func() bool { return len(fake.queue) == 0 && fake.capacity == c.jobs })
+		cancel()
+		<-done
+		if (len(fake.acquired) != 0) != (name == "is full") || fake.created != 2 {
+			t.Errorf("a pool that %s asked for the jobs %v, and made %d runners", name, fake.acquired, fake.created)
+		}
+	}
+}
+
+// testpilot check --boot gets a runner that no job can reach, which one in
+// the scale set would not be.
+func TestScaleSetCheckBoot(t *testing.T) {
+	fake := &fakeGitHub{}
+	s := testScaleSet(newGitHub(t, fake))
+	cfg := testConfig(writeScript(t, `echo "Listening for Jobs"; exec sleep 60`, `"Listening for Jobs"; Start-Sleep 60`))
+	if err := bootOne(cfg, s); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"POST /app/installations/42/access_tokens", "POST /orgs/acme/actions/runners/generate-jitconfig", "DELETE /orgs/acme/actions/runners/1"}; !slices.Equal(fake.seen, want) {
+		t.Errorf("GitHub was called with\n%s\nwant\n%s", strings.Join(fake.seen, "\n"), strings.Join(want, "\n"))
 	}
 }
