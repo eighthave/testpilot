@@ -51,6 +51,30 @@ var errLone = errors.New("SIZE must be at least 2 with this service. It fails a 
 // then keeps its runner online until its standard input ends.
 const leaveLine = "::testpilot:: LEAVING"
 
+// A listener is a service that is told of its jobs, and has to be heard out
+// for as long as the pool runs.
+type listener interface {
+	// Listen hears of jobs until ctx is done. room tells it how many jobs
+	// the pool can have at once right now, and whether it takes any more.
+	Listen(ctx context.Context, room func() (jobs int, more bool))
+}
+
+// A witness is a service that knows more of a job than its machine printed.
+type witness interface {
+	// Heard adds what the service knows of a runner's job to its record,
+	// once its machine is gone. done says that the machine saw the job end.
+	// It reports whether the service removes the runner by itself, so that
+	// nothing is left to stop.
+	Heard(ctx context.Context, rec *record, done bool) (removed bool)
+}
+
+// An idler is a service whose runners get jobs whatever labels they are
+// given, with another whose runners do not. testpilot check --boot needs a
+// runner that gets no job.
+type idler interface {
+	Idle() service
+}
+
 // A resting error is what a call gives while its service has had too many.
 // Either the service turned it away, or it was never sent.
 type resting struct{ until time.Time }

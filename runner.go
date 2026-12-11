@@ -179,20 +179,16 @@ func (p *pool) once(ctx context.Context, name string, n int) error {
 			defer cancel()
 		}
 		reg.gone = true
-		// GitHub removes a runner once its job is done, so only the ones
-		// that never got that far need this. Other services leave it to us.
-		gh, ok := svc.(*GitHub)
-		if removed := ok && cause == nil && !r.jobEnd.IsZero(); !removed {
+		// A service may know more of the job, and may remove a runner
+		// whose job is done by itself. The others leave that to us.
+		removed := false
+		if w, ok := svc.(witness); ok && !stopped {
+			removed = w.Heard(ctx, &rec, cause == nil && !r.jobEnd.IsZero())
+		}
+		if !removed {
 			if err := svc.Stop(ctx, reg); err != nil {
 				slog.Warn("could not delete runner", "runner", name, "err", err)
 			}
-		}
-		if ok && rec.RunID != "" && !stopped {
-			if d, err := gh.QueueTime(ctx, rec); err == nil {
-				ms := d.Milliseconds()
-				rec.QueueMS = &ms
-			}
-			gh.warnOld(ctx, rec.Version)
 		}
 		log.close(&rec)
 		slog.Info("runner finished", "runner", name, "result", rec.Result, "repository", rec.Repository,

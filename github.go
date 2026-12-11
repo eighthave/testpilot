@@ -82,6 +82,20 @@ type job struct {
 	StartedAt  time.Time `json:"started_at"`
 }
 
+// Heard looks up how long a runner's job waited, which needs the App to have
+// the Actions permission, and warns of an old runner. GitHub removes a runner
+// by itself once its job is done.
+func (g *GitHub) Heard(ctx context.Context, rec *record, done bool) bool {
+	if rec.RunID != "" {
+		if d, err := g.QueueTime(ctx, *rec); err == nil {
+			ms := d.Milliseconds()
+			rec.QueueMS = &ms
+		}
+		g.warnOld(ctx, rec.Version)
+	}
+	return done
+}
+
 // QueueTime returns how long a job waited before its runner took it.
 func (g *GitHub) QueueTime(ctx context.Context, rec record) (time.Duration, error) {
 	j, err := g.job(ctx, rec)
