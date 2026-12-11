@@ -28,3 +28,7 @@ A virtual machine pool that also has linux and x64 fills up with
 ordinary jobs.
 
 A pool named linux has the label linux, whatever LABELS says.
+
+A pool with GITHUB_SCALE_SET=on gets the same jobs by its labels, and a
+job can also name its scale set, as Large fleets on GitHub in testpilot
+help services says.

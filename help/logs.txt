@@ -25,7 +25,8 @@ The records
 Each record says what ran, where, and how it ended. These fields are
 less obvious.
 
-    queue_ms   how long the job waited, if the App may read Actions
+    queue_ms   how long the job waited, if the App may read Actions or
+               the pool has a scale set
     boot_ms    how long the machine took to start
     idle_ms    how long it waited for a job
     job_ms     how long the job ran

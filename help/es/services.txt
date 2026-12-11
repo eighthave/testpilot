@@ -304,3 +304,48 @@ signo igual.
 
 Los scripts de services comparten lib.sh, que debe estar en su misma
 carpeta.
+
+Flotas grandes en GitHub
+
+Testpilot hace dos llamadas a la API de GitHub por tarea. Una pide su
+runner, y otra pregunta cuánto esperó la tarea. GitHub permite a una App
+al menos 5000 llamadas por hora, y manda esperar a la que hace muchas en
+poco tiempo, como explica Servicios ocupados.
+
+Una flota que necesita más puede recibir sus tareas por un runner scale
+set, como hace Actions Runner Controller, del propio GitHub. Actívalo en
+el archivo de un grupo, o en host.env para todos.
+
+    GITHUB_SCALE_SET=on
+
+El grupo mantiene tantas máquinas en espera como antes. Ahora tiene una
+conexión abierta con GitHub, aparte de sus 8 llamadas. Por ella GitHub
+le ofrece tareas, tantas como máquinas tiene, y le dice cuándo empieza y
+termina cada una. Un grupo que se vacía con drain no acepta más. Así no
+se pregunta nada por tarea, y la API recibe como mucho unas pocas
+llamadas por hora. Cada runner sigue costando una llamada, al servicio
+que ejecuta Actions. Solo funciona con GitHub.
+
+En GitHub el grupo es un runner scale set con el nombre del anfitrión y
+del grupo, con un punto entre ellos, como testpilot-srv-a.linux. Sus
+etiquetas son las del grupo y ese nombre, así que los flujos de trabajo
+no cambian, y una tarea también puede pedir el grupo por su nombre.
+
+    runs-on: [self-hosted, linux, x64]
+    runs-on: testpilot-srv-a.linux
+
+Una tarea que espera mientras el grupo activa o desactiva esto se
+ejecuta cuando el grupo vuelve. Un grupo con scale set y otro sin él,
+con las mismas etiquetas, se reparten las tareas como dos grupos
+cualesquiera. testpilot check antes crea y elimina un scale set, para
+probar que la App puede, y muestra las etiquetas que GitHub guardó.
+
+Un grupo que se detiene deja su scale set en GitHub, para que las tareas
+puedan esperarlo. En Linux, testpilot remove lo elimina. Un scale set
+que hizo otro programa se deja como está, aunque tenga el mismo nombre.
+
+GitHub deja que un solo programa escuche un scale set. El grupo anota su
+conexión en LOG_DIR, en un archivo como linux.session, para que un grupo
+al que mataron pueda cerrar la antigua al arrancar de nuevo. Con
+LOG_DIR=off no puede. Sus máquinas arrancan, pero no reciben tareas
+hasta que GitHub suelta por sí mismo la conexión antigua.

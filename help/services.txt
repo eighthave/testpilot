@@ -288,3 +288,48 @@ equals sign.
 
 The scripts in services share lib.sh, which must be in the folder they
 are in.
+
+Large fleets on GitHub
+
+Testpilot makes two calls to GitHub's API for a job. One asks for its
+runner, and one asks how long the job waited. GitHub allows an App at
+least 5,000 calls an hour, and tells one that makes many in a short time
+to wait, as Busy services describes.
+
+A fleet that needs more can get its jobs through a runner scale set, as
+GitHub's own Actions Runner Controller does. Turn it on in a pool's
+file, or in host.env for every pool.
+
+    GITHUB_SCALE_SET=on
+
+The pool keeps as many machines waiting as before. It now holds one
+connection to GitHub open, apart from its 8 calls. Over it GitHub offers
+the pool jobs, as many as it has machines for, and says when each one
+starts and ends. A pool that drains takes no more. So nothing is asked
+about a job, and the API is called a few times an hour at most. Each
+runner still costs one call, to the service that runs Actions. This
+works with GitHub only.
+
+On GitHub the pool is a runner scale set named for the host and the
+pool, with a dot between them, such as testpilot-srv-a.linux. Its labels
+are the pool's and that name, so workflows stay as they are, and a job
+can also ask for the pool by its name.
+
+    runs-on: [self-hosted, linux, x64]
+    runs-on: testpilot-srv-a.linux
+
+A job that waits while the pool turns this on or off is taken once the
+pool is back. A pool with a scale set and one without, with the same
+labels, share the jobs as two pools do. testpilot check makes and
+deletes a scale set first, to prove the App may, and shows the labels
+GitHub kept.
+
+A pool that stops leaves its scale set on GitHub, so that jobs can wait
+for it. On Linux, testpilot remove deletes it. A scale set that another
+program made is left alone, even one of the same name.
+
+GitHub lets one program listen for a scale set. The pool notes its
+connection in LOG_DIR, in a file such as linux.session, so that a pool
+that was killed can close the old one when it starts again. With
+LOG_DIR=off it cannot. Its machines start, but get no jobs until GitHub
+drops the old connection by itself.

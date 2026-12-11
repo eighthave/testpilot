@@ -29,3 +29,7 @@ Un grupo de máquinas virtuales que también tiene linux y x64 se llena de
 tareas normales.
 
 Un grupo llamado linux tiene la etiqueta linux, diga lo que diga LABELS.
+
+Un grupo con GITHUB_SCALE_SET=on recibe las mismas tareas por sus
+etiquetas, y una tarea también puede nombrar su scale set, como dice
+Flotas grandes en GitHub en testpilot help services.
