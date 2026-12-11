@@ -6,10 +6,13 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -267,6 +270,37 @@ func TestRemoveFromGitHub(t *testing.T) {
 	out, err := answer("y\n")
 	if err != nil || !strings.Contains(out, "\n  https://github.com/settings/apps/testpilot-acme/advanced\n") {
 		t.Errorf("got %v and\n%s", err, out)
+	}
+
+	// A pool's scale set goes before the App that can delete it. Those of
+	// other hosts and programs stay, whatever their names. Testpilot Cloud
+	// names its own testpilot, or testpilot and a hyphen and its name, with
+	// no dot, so this host's pool could never be taken for one.
+	answer, _ = fakeHost(t)
+	fake = connect(t, "acme")
+	ours := "testpilot-" + hostName() + ".linux"
+	fake.sets = map[string]*fakeSet{ours: {id: 3, labels: []label{{"self-hosted", "System"}, {hostName(), "System"}, {"linux", "System"}}}, ours + "-check": {id: 4}, "testpilot-srv-b.linux": {id: 5}, "linux": {id: 6},
+		"testpilot": {id: 7}, "testpilot-" + hostName() + "-linux": {id: 8}}
+	os.WriteFile("etc/pools/linux.env", []byte("POOL=linux\nGITHUB_SCALE_SET=on\n"), 0o600)
+	os.WriteFile("etc/pools/vm.env", []byte("POOL=vm\nLABELS=vm\n"), 0o600)
+	// GitHub fails at first, and then the App and its key must stay.
+	var down atomic.Bool
+	down.Store(true)
+	fake.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == "DELETE" && down.Load() {
+			http.Error(w, "try later", http.StatusServiceUnavailable)
+		}
+		return r.Method == "DELETE" && down.Load()
+	}
+	out, err = answer("y\n")
+	if err == nil || !strings.Contains(err.Error(), "testpilot remove can be run again") || strings.Contains(out, "Removing the App") || len(fake.sets) != 6 || left() != wholeHost {
+		t.Errorf("got %v, GitHub has %d scale sets, the host has %q, and\n%s", err, len(fake.sets), left(), out)
+	}
+	down.Store(false)
+	out, err = answer("y\n")
+	gone := []string{"/tenant/_apis/runtime/runnerscalesets/3", "/app/installations/42"}
+	if err != nil || !strings.Contains(out, "    the runner scale set "+ours+" on GitHub\n    the service") || !slices.Equal(fake.deleted, gone) || len(fake.sets) != 5 || left() != "" {
+		t.Errorf("got %v, GitHub deleted %v and kept %d scale sets, and\n%s", err, fake.deleted, len(fake.sets), out)
 	}
 
 	// Another service has no App to remove.

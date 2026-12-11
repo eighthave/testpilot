@@ -263,8 +263,9 @@ Rebuild your images if the release notes say so.
 Removing Testpilot
 
 On Linux, one command removes what the steps above installed, and takes
-the App off your account on GitHub. It lists what it found and asks
-first, and it leaves Docker, QEMU and images of your own.
+the App off your account on GitHub, with the runner scale sets of this
+host's pools. It lists what it found and asks first, and it leaves
+Docker, QEMU and images of your own.
 
     sudo testpilot remove
 
