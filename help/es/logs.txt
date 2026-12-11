@@ -27,7 +27,8 @@ Los registros
 Cada registro dice qué se ejecutó, dónde y cómo terminó. Estos campos
 son menos evidentes.
 
-    queue_ms   cuánto esperó la tarea, si la App puede leer Actions
+    queue_ms   cuánto esperó la tarea, si la App puede leer Actions o
+               el grupo tiene un scale set
     boot_ms    cuánto tardó la máquina en arrancar
     idle_ms    cuánto esperó una tarea
     job_ms     cuánto duró la tarea
