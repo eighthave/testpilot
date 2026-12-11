@@ -231,51 +231,68 @@ func (g *GitHub) jwt(now time.Time) (string, error) {
 }
 
 func (g *GitHub) do(ctx context.Context, method, path, auth string, body, out any) (int, error) {
-	if err := g.limit.check(); err != nil {
+	req, err := request(ctx, method, g.API+path, auth, body)
+	if err != nil {
 		return 0, err
 	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	return send(g.HTTP, &g.limit, req, out)
+}
+
+// request prepares a call, with body sent as JSON.
+func request(ctx context.Context, method, address, auth string, body any) (*http.Request, error) {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		r = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, g.API+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, address, r)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "testpilot")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := g.HTTP.Do(req)
+	return req, nil
+}
+
+// send makes a call, unless GitHub is to be left alone, and reads the answer
+// into out.
+func send(client *http.Client, l *limit, req *http.Request, out any) (int, error) {
+	if err := l.check(); err != nil {
+		return 0, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		err := fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, bytes.TrimSpace(msg))
+		// The query stays out of the error, as a token can be in it.
+		err := fmt.Errorf("%s %s: %s: %s", req.Method, req.URL.Path, resp.Status, bytes.TrimSpace(msg))
 		if wait, ok := refused(resp, msg); ok {
-			err = fmt.Errorf("%w\n%w", g.limit.rest(wait), err)
+			err = fmt.Errorf("%w\n%w", l.rest(wait), err)
 		}
 		return resp.StatusCode, err
 	}
-	g.limit.served()
-	// GitHub sends logs as text, and everything else as JSON.
+	l.served()
+	// GitHub sends logs as text, and everything else as JSON, which is not
+	// read past 16 MB, far more than GitHub sends.
 	if w, ok := out.(io.Writer); ok {
 		_, err := io.Copy(w, resp.Body)
 		return resp.StatusCode, err
 	}
 	if out != nil {
-		return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
+		return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 	}
 	return resp.StatusCode, nil
 }
