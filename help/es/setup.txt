@@ -271,8 +271,9 @@ Rehaz tus imágenes si lo piden las notas de la versión.
 Desinstalar Testpilot
 
 En Linux, un solo comando quita lo que instalaron los pasos de arriba, y
-quita la App de tu cuenta en GitHub. Muestra lo que ha encontrado y
-pregunta antes, y deja Docker, QEMU y tus propias imágenes.
+quita la App de tu cuenta en GitHub, con los runner scale sets de los
+grupos de este anfitrión. Muestra lo que ha encontrado y pregunta antes,
+y deja Docker, QEMU y tus propias imágenes.
 
     sudo testpilot remove
 

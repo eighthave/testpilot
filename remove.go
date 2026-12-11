@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,11 +29,12 @@ var (
 	isRoot   = func() bool { return os.Geteuid() == 0 }
 )
 
-// A step removes one thing that setup made. One without a name removes
-// nothing, and is not listed.
+// A step removes one thing that setup made, or that a pool did. One
+// without a name removes nothing, and is not listed.
 type step struct {
 	what string // as the list names it
 	do   func() error
+	must bool // whether nothing after it may go if it fails
 }
 
 // A removal is what remove found on this host, in the order it goes.
@@ -44,7 +46,7 @@ type removal struct {
 }
 
 func (r *removal) add(what string, do func() error) {
-	r.steps = append(r.steps, step{what, do})
+	r.steps = append(r.steps, step{what: what, do: do})
 }
 
 // remove takes Testpilot off a Linux host. It undoes what testpilot help
@@ -84,13 +86,18 @@ func remove(args []string, in io.Reader, out io.Writer) error {
 		return nil
 	}
 
-	// A step that fails does not stop the ones after it.
+	// A step that fails does not stop the ones after it, unless they would
+	// take away what it needs to be tried again.
 	var errs []error
 	for _, s := range r.steps {
 		if s.what != "" {
 			fmt.Fprintf(out, "Removing %s.\n", s.what)
 		}
-		errs = append(errs, s.do())
+		err := s.do()
+		errs = append(errs, err)
+		if err != nil && s.must {
+			break
+		}
 	}
 	if r.left != "" {
 		fmt.Fprintf(out, "\n%s\n", r.left)
@@ -117,11 +124,36 @@ func survey() *removal {
 	}
 
 	// The pools stop first, and take their runners off GitHub as they do.
-	// That needs the App, so its installation goes next, and its key last.
+	// That needs the App, as deleting their scale sets does, so its
+	// installation goes after those, and its key last.
 	if units := words("systemctl", "list-units", "--all", "--plain", "--no-legend", "testpilot@*"); units != nil {
 		r.add("the pools "+strings.Join(units, ", "), func() error {
 			return change("systemctl", slices.Concat([]string{"disable", "--now"}, units)...)
 		})
+	}
+	// A pool that got its jobs through a runner scale set left it on GitHub
+	// for the jobs that wait. Its name has this host's and the pool's with a
+	// dot between, which no other host's has and Testpilot Cloud's never do,
+	// and one that another program made is never taken for it. Only the App
+	// can delete it, so the App and its key stay if GitHub will not.
+	pools, _ := filepath.Glob(filepath.Join(hostEtc, "pools", "*.env"))
+	for _, pool := range pools {
+		vars, _ := readFiles([]string{filepath.Join(hostEtc, "host.env"), pool})
+		if cmp.Or(vars["SERVICE"], "github") != "github" || vars["GITHUB_SCALE_SET"] != "on" {
+			continue
+		}
+		e := env{vars: vars}
+		set := newScaleSet(e.github(), config{Host: hostName(), Pool: vars["POOL"]})
+		r.steps = append(r.steps, step{what: "the runner scale set " + set.name + " on GitHub", must: true, do: func() error {
+			err := errors.Join(e.errs...)
+			if err == nil {
+				err = set.drop(context.Background())
+			}
+			if err != nil {
+				err = fmt.Errorf("GitHub did not delete the runner scale set %s, so the rest stays, and testpilot remove can be run again. To leave the scale set on GitHub, turn GITHUB_SCALE_SET off in %s first.\n%w", set.name, pool, err)
+			}
+			return err
+		}})
 	}
 	if _, err := os.Lstat(hostUnit); err == nil {
 		r.add("the service "+hostUnit, func() error {
