@@ -39,13 +39,12 @@ IMAGE to it.
 
 macOS machines
 
-Run this on a Mac, then set IMAGE to the name.
+The Mac steps of testpilot help setup build this one, with the key
+where the pool reads it.
 
-    images/build-tart.sh vm_key testpilot-macos
-
-Both make the key if you have none. To install what your jobs need, add
-a script of your own to the end of the command. Run it again at any time
-to rebuild.
+Both build-qemu.sh and build-tart.sh make the key if you have none. To
+install what your jobs need, add a script of your own to the end of the
+command. Run it again at any time to rebuild.
 
 Windows machines
 
