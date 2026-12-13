@@ -74,4 +74,5 @@ The topics are
     security   how your machines stay safe
     agents     let AI agents test their work
     badge      show off your tests
+    cloud      run jobs in your own cloud account, with Testpilot Cloud
     config     every setting

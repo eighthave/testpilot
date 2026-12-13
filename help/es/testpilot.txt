@@ -75,4 +75,5 @@ Los temas son
     security   cómo se protegen tus máquinas
     agents     que los agentes de IA prueben su trabajo
     badge      presumir de tus pruebas
+    cloud      ejecutar tareas en tu propia cuenta en la nube, con Testpilot Cloud
     config     todas las opciones

@@ -1907,7 +1907,7 @@ func TestWarnOld(t *testing.T) {
 }
 
 func TestHelpTopics(t *testing.T) {
-	for _, topic := range []string{"testpilot", "setup", "badge", "agents", "backends", "services", "images", "labels", "logs", "security"} {
+	for _, topic := range []string{"testpilot", "setup", "badge", "agents", "backends", "services", "images", "labels", "logs", "security", "cloud"} {
 		if _, err := helpFiles.ReadFile("help/" + topic + ".txt"); err != nil {
 			t.Errorf("help %s: %v", topic, err)
 		}

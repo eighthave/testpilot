@@ -1,0 +1,24 @@
+Testpilot Cloud es un programa aparte que ejecuta tus tareas de CI en
+máquinas nuevas de tu propia cuenta de Google, AWS o Azure, para una
+organización o un repositorio en GitHub. Es de pago, y gratis para el
+código abierto.
+
+Testpilot gratuito no lo necesita para nada. Todo lo que muestra el
+resto de esta ayuda funciona igual sin él, y nada de ello cambia cuando
+Testpilot Cloud está instalado.
+
+Cómo conseguirlo
+
+Descárgalo de
+
+    https://cloud.testpilot.ci
+
+e instálalo junto a testpilot, como muestra esa página. testpilot cloud
+le pasa el resto de su línea, así que escribes
+
+    testpilot cloud help
+
+para su propia ayuda, que explica cómo prepararlo, su panel, su
+análisis y todo lo demás que hace. Sin él, testpilot cloud dice
+
+    testpilot: testpilot cloud needs Testpilot Cloud, which is not on this computer
