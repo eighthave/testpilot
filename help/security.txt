@@ -12,9 +12,8 @@ Windows, give the machines a switch of their own and block it from the
 local network in Windows Firewall.
 
 Private repositories are safest. On a public one, anyone can open a pull
-request with code to run. In its Actions settings on GitHub, require
-approval for all external contributors, and read their code before you
-approve it.
+request with code to run, so take the two steps in Public repositories
+under testpilot help setup, and read their code before you approve it.
 
 Anyone in the docker group controls the whole host. Rootless Docker
 avoids that.
