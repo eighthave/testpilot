@@ -107,9 +107,10 @@ The line with sdkmanager --licenses accepts Google's licences for the
 Android SDK in your name. Read them first with sdkmanager --licenses
 alone, as the SDK will not install without them.
 
-Build the image, and use it in a qemu.sh pool.
+Build the image with the key that Linux machines above use, and set
+IMAGE to it in a qemu.sh pool.
 
-    images/build-qemu.sh vm_key android.qcow2 android.sh
+    sudo images/build-qemu.sh /etc/testpilot/vm_key /var/lib/testpilot/images/android.qcow2 android.sh
 
 Start the phone in your job before testing.
 
