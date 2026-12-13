@@ -957,7 +957,7 @@ Ses machines démarrent, mais ne reçoivent aucun job tant que GitHub n'a
 pas lâché l'ancienne connexion de lui-même, et un pool qui désactive le
 paramètre laisse son scale set.
 
-== 1263f96e images
+== 200614af images
 Une image est ce dont part chaque job. Les jobs en reçoivent une copie,
 donc elle ne change jamais.
 
@@ -999,13 +999,12 @@ fixez IMAGE sur lui.
 
 Machines macOS
 
-Lancez ceci sur un Mac, puis fixez IMAGE sur le nom.
+Les étapes pour Mac de testpilot help setup créent celle-ci, avec la clé
+là où le pool la lit.
 
-    images/build-tart.sh vm_key testpilot-macos
-
-Les deux créent la clé si vous n'en avez pas. Pour installer ce dont vos
-jobs ont besoin, ajoutez un script à vous à la fin de la commande.
-Relancez-la à tout moment pour recréer l'image.
+build-qemu.sh comme build-tart.sh créent la clé si vous n'en avez pas.
+Pour installer ce dont vos jobs ont besoin, ajoutez un script à vous à
+la fin de la commande. Relancez-la à tout moment pour recréer l'image.
 
 Machines Windows
 
@@ -1069,9 +1068,10 @@ La ligne avec sdkmanager --licenses accepte en votre nom les licences de
 Google pour le SDK Android. Lisez-les d'abord avec sdkmanager --licenses
 seul, car le SDK ne s'installe pas sans elles.
 
-Créez l'image, et utilisez-la dans un pool qemu.sh.
+Créez l'image avec la clé qu'utilisent les machines Linux plus haut, et
+fixez IMAGE sur elle dans un pool qemu.sh.
 
-    images/build-qemu.sh vm_key android.qcow2 android.sh
+    sudo images/build-qemu.sh /etc/testpilot/vm_key /var/lib/testpilot/images/android.qcow2 android.sh
 
 Démarrez le téléphone dans votre job avant de tester.
 
@@ -1257,7 +1257,7 @@ enregistrez son dossier.
     grep -r "went wrong" logs/2026-12-*
     tar -czf 2026-12-09.tar.gz logs/2026-12-09
 
-== b3c4b1f7 security
+== e26a0ac5 security
 Chaque job reçoit une machine à lui, supprimée ensuite sauf si
 KEEP_FAILED dit autre chose. Rien n'atteint le job suivant.
 
@@ -1274,9 +1274,9 @@ machines un switch à elles et bloquez-le depuis le réseau local dans le
 Pare-feu Windows.
 
 Les dépôts privés sont les plus sûrs. Sur un dépôt public, n'importe qui
-peut ouvrir une pull request avec du code à exécuter. Dans ses
-paramètres Actions sur GitHub, exigez l'approbation pour tous les
-contributeurs externes, et lisez leur code avant d'approuver.
+peut ouvrir une pull request avec du code à exécuter, alors suivez les
+deux étapes de Dépôts publics dans testpilot help setup, et lisez leur
+code avant d'approuver.
 
 Toute personne du groupe docker contrôle tout l'hôte. Docker sans root
 l'évite.

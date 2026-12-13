@@ -925,7 +925,7 @@ dele iniciam, mas não recebem jobs até que o GitHub solte sozinho a
 conexão antiga, e um pool que desativa a configuração deixa o seu scale
 set.
 
-== 1263f96e images
+== 200614af images
 Uma imagem é de onde cada job parte. Os jobs recebem uma cópia dela,
 então ela nunca muda.
 
@@ -967,13 +967,12 @@ com ele.
 
 Máquinas macOS
 
-Rode isto em um Mac e depois defina IMAGE com o nome.
+Os passos para Mac de testpilot help setup criam esta, com a chave
+onde o pool a lê.
 
-    images/build-tart.sh vm_key testpilot-macos
-
-Os dois criam a chave se você não tiver uma. Para instalar o que os seus
-jobs precisam, adicione um script seu ao fim do comando. Rode-o de novo
-quando quiser recriar a imagem.
+Tanto o build-qemu.sh quanto o build-tart.sh criam a chave se você não
+tiver uma. Para instalar o que os seus jobs precisam, adicione um script
+seu ao fim do comando. Rode-o de novo quando quiser recriar a imagem.
 
 Máquinas Windows
 
@@ -1038,9 +1037,10 @@ A linha com sdkmanager --licenses aceita em seu nome as licenças do
 Google para o SDK do Android. Leia-as antes com sdkmanager --licenses
 sozinho, pois o SDK não é instalado sem elas.
 
-Crie a imagem e use-a em um pool do qemu.sh.
+Crie a imagem com a chave que as máquinas Linux acima usam, e defina
+IMAGE com ela em um pool do qemu.sh.
 
-    images/build-qemu.sh vm_key android.qcow2 android.sh
+    sudo images/build-qemu.sh /etc/testpilot/vm_key /var/lib/testpilot/images/android.qcow2 android.sh
 
 Inicie o celular no seu job antes de testar.
 
@@ -1219,7 +1219,7 @@ arquivá-los. Para guardar um dia de vez, salve a pasta dele.
     grep -r "went wrong" logs/2026-12-*
     tar -czf 2026-12-09.tar.gz logs/2026-12-09
 
-== b3c4b1f7 security
+== e26a0ac5 security
 Cada job recebe uma máquina própria, que é apagada depois, a menos que
 KEEP_FAILED diga o contrário. Nada passa para o próximo job.
 
@@ -1235,9 +1235,9 @@ coisas. No Windows, dê às máquinas um switch próprio e bloqueie-o da
 rede local no Firewall do Windows.
 
 Os repositórios privados são o mais seguro. Em um público, qualquer
-pessoa pode abrir um pull request com código para rodar. Nas
-configurações do Actions no GitHub, exija aprovação para todos os
-colaboradores externos, e leia o código deles antes de aprovar.
+pessoa pode abrir um pull request com código para rodar, então siga os
+dois passos de Repositórios públicos em testpilot help setup, e leia o
+código deles antes de aprovar.
 
 Quem está no grupo docker controla o host inteiro. O Docker sem root
 evita isso.

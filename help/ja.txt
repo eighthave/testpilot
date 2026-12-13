@@ -940,7 +940,7 @@ linux.scale-set に記録します。LOG_DIR=off では記録できません。�
 ジョブを受け取りません。また、設定をオフにしたプールは、スケール
 セットを残します。
 
-== 1263f96e images
+== 200614af images
 イメージは、すべてのジョブの起動元です。ジョブにはそのコピーが渡さ
 れるので、イメージ自体は変わりません。
 
@@ -982,11 +982,10 @@ IMAGE にそれを設定します。
 
 macOS マシン
 
-Mac で実行し、IMAGE にその名前を設定します。
+testpilot help setup の Mac の手順で、プールが読む場所にキーを置いて、
+このイメージを作ります。
 
-    images/build-tart.sh vm_key testpilot-macos
-
-どちらも、キーがなければ作ります。ジョブに必要なものをインストール
+build-qemu.sh も build-tart.sh も、キーがなければ作ります。ジョブに必要なものをインストール
 するには、コマンドの末尾に自分のスクリプトを加えます。作り直すときは
 いつでももう一度実行できます。
 
@@ -1052,9 +1051,10 @@ sdkmanager --licenses の行は、あなたに代わって Android SDK の Googl
 ライセンスに同意します。SDK はそれがないとインストールできないので、
 先に sdkmanager --licenses だけを実行して読んでください。
 
-イメージを作り、qemu.sh のプールで使います。
+上の Linux マシンと同じキーでイメージを作り、qemu.sh のプールで
+IMAGE にそれを設定します。
 
-    images/build-qemu.sh vm_key android.qcow2 android.sh
+    sudo images/build-qemu.sh /etc/testpilot/vm_key /var/lib/testpilot/images/android.qcow2 android.sh
 
 テストの前に、ジョブの中でスマートフォンを起動します。
 
@@ -1235,7 +1235,7 @@ LOG_TOTAL までで、超えると古いものから削除されます。LOG_RET
     grep -r "went wrong" logs/2026-12-*
     tar -czf 2026-12-09.tar.gz logs/2026-12-09
 
-== b3c4b1f7 security
+== e26a0ac5 security
 各ジョブには専用のマシンが渡され、KEEP_FAILED で指定しない限り、終わ
 ったら削除されます。次のジョブには何も届きません。
 
@@ -1251,9 +1251,9 @@ Testpilot はポートを開きません。Linux では、プールごとに読�
 Windows ファイアウォールでローカルネットワークから遮断します。
 
 非公開リポジトリが最も安全です。公開リポジトリでは、誰でも、実行される
-コード付きのプルリクエストを開けます。GitHub のそのリポジトリの
-Actions の設定で、すべての外部コントリビューターに承認を必須にし、
-承認する前にそのコードを読んでください。
+コード付きのプルリクエストを開けます。そのため、testpilot help setup
+の「公開リポジトリ」にある 2 つの手順を行い、承認する前にそのコードを
+読んでください。
 
 docker グループの誰もが、ホスト全体を操作できます。ルートレス Docker
 なら、それを避けられます。

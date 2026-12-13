@@ -951,7 +951,7 @@ das nicht. Seine Maschinen starten, bekommen aber keine Jobs, bis GitHub
 die alte Verbindung von selbst fallen lässt, und ein Pool, der die
 Einstellung ausschaltet, lässt sein Scale Set zurück.
 
-== 1263f96e images
+== 200614af images
 Ein Image ist das, womit jeder Job beginnt. Jobs bekommen eine Kopie
 davon, es ändert sich also nie.
 
@@ -993,12 +993,12 @@ IMAGE darauf.
 
 macOS-Maschinen
 
-Führe dies auf einem Mac aus und setze dann IMAGE auf den Namen.
+Die Mac-Schritte von testpilot help setup erstellen dieses, mit dem
+Schlüssel dort, wo der Pool ihn liest.
 
-    images/build-tart.sh vm_key testpilot-macos
-
-Beide erzeugen den Schlüssel, wenn du keinen hast. Um zu installieren,
-was deine Jobs brauchen, hänge ein eigenes Skript ans Ende des Befehls.
+Sowohl build-qemu.sh als auch build-tart.sh erzeugen den Schlüssel, wenn
+du keinen hast. Um zu installieren, was deine Jobs brauchen, hänge ein
+eigenes Skript ans Ende des Befehls.
 Führe ihn jederzeit erneut aus, um neu zu erstellen.
 
 Windows-Maschinen
@@ -1065,9 +1065,10 @@ Lizenzen von Google für das Android SDK. Lies sie vorher mit
 sdkmanager --licenses allein, denn das SDK lässt sich ohne sie nicht
 installieren.
 
-Erstelle das Image und nutze es in einem Pool mit qemu.sh.
+Erstelle das Image mit dem Schlüssel, den die Linux-Maschinen oben
+nutzen, und setze IMAGE darauf in einem Pool mit qemu.sh.
 
-    images/build-qemu.sh vm_key android.qcow2 android.sh
+    sudo images/build-qemu.sh /etc/testpilot/vm_key /var/lib/testpilot/images/android.qcow2 android.sh
 
 Starte das Telefon in deinem Job vor dem Testen.
 
@@ -1248,7 +1249,7 @@ archivieren. Um einen Tag für immer zu behalten, sichere seinen Ordner.
     grep -r "went wrong" logs/2026-12-*
     tar -czf 2026-12-09.tar.gz logs/2026-12-09
 
-== b3c4b1f7 security
+== e26a0ac5 security
 Jeder Job bekommt eine eigene Maschine, die danach gelöscht wird, es sei
 denn, KEEP_FAILED sagt etwas anderes. Nichts gelangt zum nächsten Job.
 
@@ -1264,9 +1265,9 @@ TART_ARGS beides. Gib unter Windows den Maschinen einen eigenen Switch
 und sperre ihn in der Windows-Firewall gegen das lokale Netzwerk.
 
 Private Repositorys sind am sichersten. In einem öffentlichen kann jeder
-einen Pull Request mit Code zum Ausführen öffnen. Verlange in den
-Actions-Einstellungen auf GitHub die Freigabe für alle externen
-Mitwirkenden und lies ihren Code, bevor du freigibst.
+einen Pull Request mit Code zum Ausführen öffnen. Geh deshalb die zwei
+Schritte unter Öffentliche Repositories in testpilot help setup durch und
+lies ihren Code, bevor du freigibst.
 
 Wer in der Gruppe docker ist, kontrolliert den ganzen Host. Rootless
 Docker vermeidet das.

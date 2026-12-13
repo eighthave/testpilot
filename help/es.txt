@@ -935,7 +935,7 @@ scale set en linux.scale-set. Con LOG_DIR=off no puede. Sus máquinas
 arrancan, pero no reciben tareas hasta que GitHub suelta por sí mismo la
 conexión antigua, y un grupo que desactiva la opción deja su scale set.
 
-== 1263f96e images
+== 200614af images
 Cada tarea parte de una imagen. Recibe una copia, así que la imagen
 nunca cambia.
 
@@ -977,13 +977,12 @@ IMAGE.
 
 Máquinas macOS
 
-Ejecuta esto en un Mac, y pon el nombre en IMAGE.
+Los pasos para Mac de testpilot help setup crean esta, con la clave
+donde el pool la lee.
 
-    images/build-tart.sh vm_key testpilot-macos
-
-Ambos crean la clave si no tienes una. Para instalar lo que necesitan
-tus tareas, añade un script tuyo al final del comando. Ejecútalo de
-nuevo cuando quieras rehacer la imagen.
+Tanto build-qemu.sh como build-tart.sh crean la clave si no tienes una.
+Para instalar lo que necesitan tus tareas, añade un script tuyo al final
+del comando. Ejecútalo de nuevo cuando quieras rehacer la imagen.
 
 Máquinas Windows
 
@@ -1047,9 +1046,10 @@ La línea con sdkmanager --licenses acepta en tu nombre las licencias de
 Google para el SDK de Android. Léelas antes con sdkmanager --licenses a
 solas, ya que el SDK no se instala sin ellas.
 
-Crea la imagen y úsala en un grupo de qemu.sh.
+Crea la imagen con la clave que usan las máquinas Linux de arriba, y
+ponla en IMAGE en un pool de qemu.sh.
 
-    images/build-qemu.sh vm_key android.qcow2 android.sh
+    sudo images/build-qemu.sh /etc/testpilot/vm_key /var/lib/testpilot/images/android.qcow2 android.sh
 
 Inicia el teléfono en tu tarea antes de probar.
 
@@ -1228,7 +1228,7 @@ ellos o archivarlos. Para conservar un día, guarda su carpeta.
     grep -r "went wrong" logs/2026-12-*
     tar -czf 2026-12-09.tar.gz logs/2026-12-09
 
-== b3c4b1f7 security
+== e26a0ac5 security
 Cada tarea recibe su propia máquina, que se elimina después salvo que
 KEEP_FAILED diga lo contrario. Nada pasa a la siguiente tarea.
 
@@ -1244,9 +1244,9 @@ En Windows, da a las máquinas un conmutador propio y bloquéale la red
 local en el Firewall de Windows.
 
 Los repositorios privados son lo más seguro. En uno público, cualquiera
-puede abrir una pull request con código que ejecutar. En la
-configuración de Actions en GitHub, exige aprobación para todos los
-colaboradores externos, y lee su código antes de aprobarlo.
+puede abrir una pull request con código que ejecutar, así que da los dos
+pasos de Repositorios públicos en testpilot help setup, y lee su código
+antes de aprobarlo.
 
 Quien esté en el grupo docker controla todo el anfitrión. Docker sin
 root lo evita.
