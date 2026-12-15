@@ -30,6 +30,9 @@ runs:
         files-folder-filter: exe
         files-folder-recurse: true
         exclude-environment-credential: true
+        # Its tools are fetched anew, and not from a cache that another run
+        # could have written.
+        cache-dependencies: false
     # The certificate lasts three days, so the signature must carry a
     # timestamp to stay valid.
     - name: Check the signatures

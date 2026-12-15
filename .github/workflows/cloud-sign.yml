@@ -10,8 +10,9 @@ name: cloud-sign
 # who can read this repository can download its artifacts. The logs print
 # only names, sizes and sums.
 #
-# The environment release allows the tags v* and cloud-v* and needs the
-# owner's approval. It holds CLOUD_BUILDS_READ, which may read the hand-over
+# No checkout keeps its token, and no step uses a cache that another run
+# could have written. The environment release allows the tags v* and
+# cloud-v* and needs the owner's approval. It holds CLOUD_BUILDS_READ, which may read the hand-over
 # and nothing else, beside the secrets of Testpilot's own release.
 on:
   push:
@@ -44,7 +45,7 @@ jobs:
           echo "$TAG names the checksums.txt whose sha256 is $sum"
           echo "sum=$sum" >> "$GITHUB_OUTPUT"
           gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true ||
-            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes ""
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "" >/dev/null
 
   windows:
     needs: draft
@@ -58,6 +59,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/fetch-handed
         with:
           sum: ${{ needs.draft.outputs.sum }}
@@ -97,6 +100,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/fetch-handed
         with:
           sum: ${{ needs.draft.outputs.sum }}
@@ -134,6 +139,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/fetch-handed
         with:
           sum: ${{ needs.draft.outputs.sum }}
