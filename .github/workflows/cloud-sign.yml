@@ -1,0 +1,135 @@
+name: cloud-sign
+# Signs a release of Testpilot Cloud, which is built and handed over
+# elsewhere, with the same steps and the same environment that sign
+# Testpilot's own. The owner starts it with an annotated tag cloud-vVERSION
+# whose message is the sha256 of the checksums.txt that was handed over,
+# and approves it twice. Nothing is signed that does not match that sum.
+#
+# The signed programs and their signed sums go to a draft release, which
+# only those who may write here can see. No artifact is made, since anyone
+# who can read this repository can download its artifacts. The logs print
+# only names, sizes and sums.
+#
+# The environment release allows the tags v* and cloud-v* and needs the
+# owner's approval. It holds CLOUD_BUILDS_READ, which may read the hand-over
+# and nothing else, beside the secrets of Testpilot's own release.
+on:
+  push:
+    tags: ['cloud-v*']
+permissions: {}
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 5
+    steps:
+      # The owner compares this sum with the one his build printed before he
+      # approves. A run again finds the draft it made before.
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          [ "${ref% *}" = tag ] || { echo "::error::$TAG is not an annotated tag, so it names no sum."; exit 1; }
+          echo "$TAG names the checksums.txt whose sha256 is $(gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message)"
+          gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true ||
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes ""
+
+  windows:
+    needs: draft
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/fetch-handed
+        with:
+          names: testpilot-cloud-windows-amd64.exe testpilot-cloud-windows-arm64.exe
+          to: signed
+          token: ${{ secrets.CLOUD_BUILDS_READ }}
+      - uses: ./.github/actions/sign-windows
+        with:
+          folder: signed
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Put them in the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" signed/* --clobber
+
+  macos:
+    needs: draft
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: write
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/fetch-handed
+        with:
+          names: testpilot-cloud-darwin-amd64 testpilot-cloud-darwin-arm64
+          to: signed
+          token: ${{ secrets.CLOUD_BUILDS_READ }}
+      - uses: ./.github/actions/sign-macos
+        with:
+          folder: signed
+          cert-p12: ${{ secrets.MACOS_CERT_P12 }}
+          cert-password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          apple-app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+      - name: Put them in the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" signed/* --clobber
+
+  publish:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/fetch-handed
+        with:
+          names: testpilot-cloud-linux-amd64 testpilot-cloud-linux-arm64
+          to: final
+          token: ${{ secrets.CLOUD_BUILDS_READ }}
+      - name: Write the sums of all six
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" -D final -p 'testpilot-cloud-windows-*' -p 'testpilot-cloud-darwin-*'
+          [ "$(ls final | wc -l)" = 6 ] || { echo "::error::The draft lacks a signed program. Run the failed jobs again."; exit 1; }
+          (cd final && sha256sum * > checksums.txt && cat checksums.txt)
+      - uses: ./.github/actions/sign-sums
+        with:
+          file: final/checksums.txt
+          key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+      # A half upload must not look whole, so every file must be there.
+      - name: Put them in the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" final/* --clobber
+          export LC_ALL=C
+          missing=$(comm -23 <(ls final) <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort))
+          if [ -n "$missing" ]; then
+            echo "::error::The draft lacks $(echo $missing). Run this job again."
+            exit 1
+          fi

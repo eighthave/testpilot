@@ -1,0 +1,47 @@
+name: fetch-handed
+description: Fetches programs handed over for signing, and checks them against the sum in the tag that started the run.
+# The tag that starts cloud-sign.yml is annotated, and its message is the
+# sha256 of the checksums.txt that the build handed over. Nothing is kept
+# unless checksums.txt has that sum and each program its own line in it, so
+# whoever could write where the programs are handed over cannot have other
+# programs signed. Only names, sizes and sums are printed.
+inputs:
+  names:
+    description: The programs to fetch, by name, with spaces between.
+    required: true
+  to:
+    description: The folder under the workspace to put them in, which must not be there.
+    required: true
+  token:
+    description: A token that may read the hand-over and nothing else.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fetch and check
+      shell: bash
+      env:
+        NAMES: ${{ inputs.names }}
+        TO: ${{ inputs.to }}
+        HANDED: ${{ inputs.token }}
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+        [ "${ref% *}" = tag ] || { echo "::error::$TAG is not an annotated tag, so it names no sum."; exit 1; }
+        want=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#* }" --jq .message | tr -d '[:space:]')
+        [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The message of $TAG is not one sha256."; exit 1; }
+        sums=$RUNNER_TEMP/handed
+        mkdir "$sums" "$TO"
+        args=(-p checksums.txt)
+        for n in $NAMES; do args+=(-p "$n"); done
+        GH_TOKEN=$HANDED gh release download "${TAG#cloud-}" -R testpilot-ci/cloud-builds -D "$sums" "${args[@]}" 2>/dev/null ||
+          { echo "::error::The hand-over ${TAG#cloud-} could not be fetched."; exit 1; }
+        (cd "$sums" && sha256sum -c --strict <<<"$want  checksums.txt") || { echo "::error::checksums.txt is not the one that $TAG names."; exit 1; }
+        for n in $NAMES; do
+          line=$(grep -E "^[0-9a-f]{64}  $n\$" "$sums/checksums.txt") || { echo "::error::checksums.txt has no line for $n."; exit 1; }
+          (cd "$sums" && sha256sum -c --strict <<<"$line") || { echo "::error::$n is not the one in checksums.txt."; exit 1; }
+          mv "$sums/$n" "$TO/"
+          echo "$n $(wc -c <"$TO/$n") bytes, sha256 ${line%% *}"
+        done
+        [ -z "$(ls "$sums" | grep -vx checksums.txt)" ] || { echo "::error::The hand-over held more than was asked for."; exit 1; }
