@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -110,54 +111,119 @@ func TestDraftReadsTheTag(t *testing.T) {
 	}
 }
 
-// fetch-handed keeps only what the sum that the draft job read stands for.
+// fetch-handed keeps only what the sum that the draft job read stands for,
+// with sha256sum as on Linux and Windows, and with shasum alone as on
+// macOS, whose sha256sum reads no list. With neither it keeps nothing. The
+// hand-overs are those that the review of December 14 crafted.
 func TestFetchHanded(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake gh is a shell script")
 	}
 	text := runOf(t, "../.github/actions/fetch-handed/action.yml", "Fetch and check")
-	handed := map[string]string{"testpilot-cloud-linux-amd64": "amd64 program", "testpilot-cloud-linux-arm64": "arm64 program", "testpilot-cloud-darwin-arm64": "mac program"}
-	var sums string
-	for _, n := range []string{"testpilot-cloud-darwin-arm64", "testpilot-cloud-linux-amd64", "testpilot-cloud-linux-arm64"} {
-		sums += sumOf(handed[n]) + "  " + n + "\n"
-	}
-	run := func(t *testing.T, sum string, change func(dir string)) (string, string, error) {
-		dir := t.TempDir()
-		from := filepath.Join(dir, "from")
-		os.MkdirAll(from, 0o755)
-		for n, b := range handed {
-			os.WriteFile(filepath.Join(from, n), []byte(b), 0o644)
+	honest := map[string]string{"testpilot-cloud-linux-amd64": "amd64 program", "testpilot-cloud-linux-arm64": "arm64 program", "testpilot-cloud-windows-amd64.exe": "windows program"}
+	linux := "testpilot-cloud-linux-amd64 testpilot-cloud-linux-arm64"
+	sumsOf := func(files map[string]string) string {
+		var sums string
+		for _, n := range []string{"testpilot-cloud-linux-amd64", "testpilot-cloud-linux-arm64", "testpilot-cloud-windows-amd64.exe"} {
+			sums += sumOf(files[n]) + "  " + n + "\n"
 		}
-		os.WriteFile(filepath.Join(from, "checksums.txt"), []byte(sums), 0o644)
+		return sums
+	}
+	honestSums := sumOf(sumsOf(honest))
+	type handOver struct {
+		files map[string]string // by name, with checksums.txt among them
+		sum   string            // that the tag names
+	}
+	made := func(change func(h *handOver)) handOver {
+		h := handOver{files: map[string]string{"checksums.txt": sumsOf(honest)}, sum: honestSums}
+		for n, b := range honest {
+			h.files[n] = b
+		}
 		if change != nil {
-			change(from)
+			change(&h)
 		}
-		fakeGH(t, filepath.Join(dir, "bin"), "tag", sum, from, dir)
-		out, err := script(t, dir, filepath.Join(dir, "bin"), text, "NAMES=testpilot-cloud-linux-amd64 testpilot-cloud-linux-arm64",
-			"TO=final", "HANDED=handed", "TAG=cloud-v1.0.0", "SUM="+sum)
-		return out, filepath.Join(dir, "final"), err
+		return h
 	}
-
-	out, final, err := run(t, sumOf(sums), nil)
-	got, _ := os.ReadDir(final)
-	if err != nil || len(got) != 2 || !strings.Contains(out, "testpilot-cloud-linux-amd64 13 bytes, sha256 "+sumOf("amd64 program")) || strings.Contains(out, "program\n") {
-		t.Errorf("the hand-over that the tag names was not kept as it should be: %v, %d files\n%s", err, len(got), out)
-	}
-	for _, c := range []struct {
-		name, sum string
-		change    func(string)
-		says      string
+	cases := []struct {
+		name, names string
+		h           handOver
+		planted     bool // the folder to fill is there already
+		says        string
 	}{
-		{"no sum", "", nil, "is not one sha256"},
-		{"other sums", sumOf("other"), nil, "checksums.txt is not the one that cloud-v1.0.0 names"},
-		{"a program changed", sumOf(sums), func(d string) { os.WriteFile(filepath.Join(d, "testpilot-cloud-linux-arm64"), []byte("other"), 0o644) }, "testpilot-cloud-linux-arm64 is not the one in checksums.txt"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			out, final, err := run(t, c.sum, c.change)
-			if kept, _ := os.ReadDir(final); err == nil || !strings.Contains(out, c.says) || len(kept) > 1 {
-				t.Errorf("it said %q, %v, and kept %d", out, err, len(kept))
+		{"the honest hand-over", linux, made(nil), false, ""},
+		{"a seventh file that checksums.txt does not name", linux, made(func(h *handOver) { h.files["testpilot-cloud-linux-evil"] = "evil" }), false, ""},
+		{"a program replaced", linux, made(func(h *handOver) { h.files["testpilot-cloud-linux-arm64"] = "evil" }), false, "testpilot-cloud-linux-arm64 is not the one in checksums.txt"},
+		{"a program and checksums.txt replaced", linux, made(func(h *handOver) {
+			h.files["testpilot-cloud-linux-arm64"] = "evil"
+			h.files["checksums.txt"] = sumsOf(h.files)
+		}), false, "checksums.txt is not the one that cloud-v1.0.0 names"},
+		{"two lines for one name", linux, made(func(h *handOver) {
+			h.files["checksums.txt"] += sumOf("evil") + "  testpilot-cloud-linux-arm64\n"
+			h.sum = sumOf(h.files["checksums.txt"])
+		}), false, "checksums.txt has not one line for testpilot-cloud-linux-arm64"},
+		{"a name that matches only through a dot", "testpilot-cloud-windows-amd64.exe", made(func(h *handOver) {
+			h.files["testpilot-cloud-windows-amd64Xexe"] = "windows program"
+			h.files["testpilot-cloud-windows-amd64.exe"] = "evil"
+			h.files["checksums.txt"] = sumOf("windows program") + "  testpilot-cloud-windows-amd64Xexe\n"
+			h.sum = sumOf(h.files["checksums.txt"])
+		}), false, "checksums.txt has not one line for testpilot-cloud-windows-amd64.exe"},
+		{"the folder to fill is there", linux, made(nil), true, "File exists"},
+		{"no checksums.txt", linux, made(func(h *handOver) { delete(h.files, "checksums.txt") }), false, "checksums.txt is not the one that cloud-v1.0.0 names"},
+		{"no sum", linux, made(func(h *handOver) { h.sum = "" }), false, "is not one sha256"},
+		{"a sum in capitals", linux, made(func(h *handOver) { h.sum = strings.ToUpper(h.sum) }), false, "is not one sha256"},
+		{"another sum", linux, made(func(h *handOver) { h.sum = sumOf("other") }), false, "checksums.txt is not the one that cloud-v1.0.0 names"},
+	}
+	// tools is a folder of the programs the script needs, but sha256sum
+	// where that is to be missing, and shasum too where both are.
+	tools := func(t *testing.T, without ...string) string {
+		bin := t.TempDir()
+		for _, tool := range []string{"bash", "awk", "cut", "wc", "tr", "mkdir", "mv", "ls", "grep", "cat", "cp", "sha256sum", "shasum", "perl"} {
+			if at, err := exec.LookPath(tool); err == nil && !slices.Contains(without, tool) {
+				os.Symlink(at, filepath.Join(bin, tool))
 			}
-		})
+		}
+		return bin
+	}
+	for _, form := range []struct {
+		name    string
+		without []string
+	}{{"sha256sum", nil}, {"shasum", []string{"sha256sum"}}, {"neither", []string{"sha256sum", "shasum"}}} {
+		if _, err := exec.LookPath(form.name); err != nil && form.name != "neither" {
+			t.Logf("no %s here, so its form is not run", form.name)
+			continue
+		}
+		for _, c := range cases {
+			t.Run(form.name+"/"+c.name, func(t *testing.T) {
+				dir := t.TempDir()
+				from := filepath.Join(dir, "from")
+				os.MkdirAll(from, 0o755)
+				for n, b := range c.h.files {
+					os.WriteFile(filepath.Join(from, n), []byte(b), 0o644)
+				}
+				if c.planted {
+					os.MkdirAll(filepath.Join(dir, "final"), 0o755)
+					os.WriteFile(filepath.Join(dir, "final", "planted.exe"), nil, 0o644)
+				}
+				bin := tools(t, form.without...)
+				fakeGH(t, bin, "tag", c.h.sum, from, dir)
+				cmd := exec.Command(filepath.Join(bin, "bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", text)
+				cmd.Dir = dir
+				cmd.Env = []string{"PATH=" + bin, "RUNNER_TEMP=" + t.TempDir(), "NAMES=" + c.names, "TO=final", "HANDED=handed", "TAG=cloud-v1.0.0", "SUM=" + c.h.sum}
+				b, err := cmd.CombinedOutput()
+				out := string(b)
+				kept, _ := os.ReadDir(filepath.Join(dir, "final"))
+				// With no tool, every hand-over is refused, at checksums.txt
+				// if not before.
+				says := c.says
+				if form.name == "neither" && !c.planted && says != "is not one sha256" {
+					says = "checksums.txt is not the one that cloud-v1.0.0 names"
+				}
+				if says == "" && (err != nil || len(kept) != 2 || !strings.Contains(out, "testpilot-cloud-linux-amd64 13 bytes, sha256 "+sumOf("amd64 program")) || strings.Contains(out, "program\n")) ||
+					says != "" && (err == nil || !strings.Contains(out, says) || len(kept) > 1) {
+					t.Errorf("it said %q, %v, and kept %d", out, err, len(kept))
+				}
+			})
+		}
 	}
 }
 

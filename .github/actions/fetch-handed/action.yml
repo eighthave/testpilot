@@ -28,20 +28,28 @@ runs:
         HANDED: ${{ inputs.token }}
         TAG: ${{ github.ref_name }}
         SUM: ${{ inputs.sum }}
+      # macOS's own sha256sum reads no list on standard input, so each sum
+      # is taken alone, with shasum where there is no sha256sum, and the
+      # words compared. An empty sum matches nothing.
       run: |
         want=$SUM
         [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The sum that $TAG names is not one sha256."; exit 1; }
+        sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
         sums=$RUNNER_TEMP/handed
         mkdir "$sums" "$TO"
         args=(-p checksums.txt)
         for n in $NAMES; do args+=(-p "$n"); done
         GH_TOKEN=$HANDED gh release download "${TAG#cloud-}" -R testpilot-ci/cloud-builds -D "$sums" "${args[@]}" 2>/dev/null ||
           { echo "::error::The hand-over ${TAG#cloud-} could not be fetched."; exit 1; }
-        (cd "$sums" && sha256sum -c --strict <<<"$want  checksums.txt") || { echo "::error::checksums.txt is not the one that $TAG names."; exit 1; }
+        got=$(sum "$sums/checksums.txt" 2>/dev/null) || got=
+        [[ $got =~ ^[0-9a-f]{64}$ && $got = "$want" ]] || { echo "::error::checksums.txt is not the one that $TAG names."; exit 1; }
+        echo "checksums.txt, sha256 $got"
         for n in $NAMES; do
-          line=$(grep -E "^[0-9a-f]{64}  $n\$" "$sums/checksums.txt") || { echo "::error::checksums.txt has no line for $n."; exit 1; }
-          (cd "$sums" && sha256sum -c --strict <<<"$line") || { echo "::error::$n is not the one in checksums.txt."; exit 1; }
+          want=$(awk -v n="$n" '$2 == n {print $1}' "$sums/checksums.txt")
+          [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::checksums.txt has not one line for $n."; exit 1; }
+          got=$(sum "$sums/$n" 2>/dev/null) || got=
+          [[ $got =~ ^[0-9a-f]{64}$ && $got = "$want" ]] || { echo "::error::$n is not the one in checksums.txt."; exit 1; }
           mv "$sums/$n" "$TO/"
-          echo "$n $(wc -c <"$TO/$n") bytes, sha256 ${line%% *}"
+          echo "$n $(wc -c <"$TO/$n" | tr -d ' ') bytes, sha256 $got"
         done
         [ -z "$(ls "$sums" | grep -vx checksums.txt)" ] || { echo "::error::The hand-over held more than was asked for."; exit 1; }
