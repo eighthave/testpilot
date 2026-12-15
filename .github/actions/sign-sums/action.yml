@@ -1,0 +1,31 @@
+name: sign-sums
+description: Signs a file of sums with the release key, and checks the signature with release/key.gpg.
+# The release workflows of Testpilot run this in the environment release,
+# which alone holds the key, in a checkout of this repository.
+inputs:
+  file:
+    description: The file to sign, whose signature is written beside it with .asc added.
+    required: true
+  key:
+    required: true
+  passphrase:
+    required: true
+runs:
+  using: composite
+  steps:
+    # The key comes in on standard input and the passphrase on a file
+    # descriptor, so neither is ever on a command line.
+    - name: Sign the sums
+      shell: bash
+      env:
+        FILE: ${{ inputs.file }}
+        GPG_PRIVATE_KEY: ${{ inputs.key }}
+        GPG_PASSPHRASE: ${{ inputs.passphrase }}
+      run: |
+        export GNUPGHOME=$RUNNER_TEMP/gnupg
+        mkdir -m 700 "$GNUPGHOME"
+        gpg --batch --quiet --import <<<"$GPG_PRIVATE_KEY"
+        gpg --batch --pinentry-mode loopback --passphrase-fd 3 --armor --detach-sign "$FILE" 3<<<"$GPG_PASSPHRASE"
+        gpgconf --kill all
+        rm -r "$GNUPGHOME"
+        gpgv --keyring "$GITHUB_WORKSPACE/release/key.gpg" "$FILE.asc" "$FILE"

@@ -1,0 +1,80 @@
+name: sign-macos
+description: Signs every file in a folder with the Developer ID, has Apple notarize them, and checks both.
+# The release workflows of Testpilot run this in the environment release,
+# which alone holds the certificate and Apple's password.
+inputs:
+  folder:
+    description: The folder under the workspace that holds the programs, and nothing else.
+    required: true
+  cert-p12:
+    required: true
+  cert-password:
+    required: true
+  apple-id:
+    required: true
+  apple-app-password:
+    required: true
+runs:
+  using: composite
+  steps:
+    # The certificate goes into a keychain made for this job, with a
+    # random password, and only codesign may use its key.
+    - name: Open a keychain
+      shell: bash
+      env:
+        MACOS_CERT_P12: ${{ inputs.cert-p12 }}
+        MACOS_CERT_PASSWORD: ${{ inputs.cert-password }}
+      run: |
+        keychain=$RUNNER_TEMP/release.keychain-db
+        password=$(openssl rand -base64 32)
+        echo "::add-mask::$password"
+        security create-keychain -p "$password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        base64 --decode -o "$RUNNER_TEMP/cert.p12" <<<"$MACOS_CERT_P12"
+        security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+        rm "$RUNNER_TEMP/cert.p12"
+        security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+        security list-keychains -d user -s "$keychain"
+    - name: Sign
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+      run: |
+        keychain=$RUNNER_TEMP/release.keychain-db
+        id=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: .* \(3T946GNZF6\)"$/ {print $2}')
+        if [ "$(grep -c . <<<"$id")" != 1 ]; then
+          echo "::error::The certificate must hold one Developer ID Application identity of team 3T946GNZF6."
+          exit 1
+        fi
+        [ -n "$(find "$FOLDER" -type f)" ] || { echo "::error::$FOLDER holds no program."; exit 1; }
+        find "$FOLDER" -type f | while read -r f; do
+          codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$id" "$f"
+          codesign --verify --strict "$f"
+        done
+    # Apple's notary service usually answers within minutes, but can take
+    # longer, so notarytool waits at most an hour.
+    - name: Notarize
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        APPLE_ID: ${{ inputs.apple-id }}
+        APPLE_APP_PASSWORD: ${{ inputs.apple-app-password }}
+      run: |
+        ditto -c -k "$FOLDER" "$RUNNER_TEMP/notarize.zip"
+        xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --team-id 3T946GNZF6 --password "$APPLE_APP_PASSWORD" --wait --timeout 1h | tee "$RUNNER_TEMP/notarize.txt" || true
+        status=$(awk '$1 == "status:" {sub(/^[ \t]*status: /, ""); s = $0} END {print s}' "$RUNNER_TEMP/notarize.txt")
+        if [ "$status" != Accepted ]; then
+          echo "::error::Apple's notarization ended ${status:-without an answer within the hour}, not Accepted. Once Apple has answered, run the failed jobs again from this run's page, which GitHub allows for 30 days."
+          exit 1
+        fi
+        find "$FOLDER" -type f | while read -r f; do codesign --verify --strict -R=notarized --check-notarization "$f"; done
+    # always() runs this after a failed step and when the run is
+    # cancelled, within the five minutes GitHub gives a cancelled run.
+    # The runner is destroyed after the job either way.
+    - name: Remove the keychain
+      if: always()
+      shell: bash
+      run: |
+        security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+        rm -f "$RUNNER_TEMP/cert.p12"

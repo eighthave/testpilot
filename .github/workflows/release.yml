@@ -11,6 +11,8 @@ on:
 permissions: {}
 jobs:
   build:
+    # A draft of cloud-sign.yml that was published by mistake builds nothing.
+    if: startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -41,6 +43,9 @@ jobs:
       id-token: write
     timeout-minutes: 20
     steps:
+      # The checkout is for the signing steps, which the release of
+      # Testpilot Cloud shares.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
@@ -53,32 +58,12 @@ jobs:
             New-Item -ItemType Directory "signed/testpilot-windows-$a" | Out-Null
             Move-Item "unpacked/testpilot-windows-$a/testpilot.exe" "signed/testpilot-windows-$a/"
           }
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - uses: ./.github/actions/sign-windows
         with:
+          folder: signed
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
-          endpoint: https://eus.codesigning.azure.net/
-          signing-account-name: testpilot-ci
-          certificate-profile-name: testpilot
-          files: |
-            ${{ github.workspace }}\signed\testpilot-windows-amd64\testpilot.exe
-            ${{ github.workspace }}\signed\testpilot-windows-arm64\testpilot.exe
-          exclude-environment-credential: true
-      # The certificate lasts three days, so the signature must carry a
-      # timestamp to stay valid.
-      - name: Check the signatures
-        shell: pwsh
-        run: |
-          foreach ($a in 'amd64', 'arm64') {
-            $s = Get-AuthenticodeSignature "signed/testpilot-windows-$a/testpilot.exe"
-            $name = $s.SignerCertificate.GetNameInfo('SimpleName', $false)
-            if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate -or $name -ne 'Alex Gaetano Padula') {
-              throw "testpilot-windows-$a is $($s.Status), signed by $name"
-            }
-          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-windows
@@ -92,6 +77,7 @@ jobs:
     permissions: {}
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
@@ -100,64 +86,18 @@ jobs:
         run: |
           mkdir signed
           for a in amd64 arm64; do tar -xzf dist/testpilot-darwin-$a.tar.gz -C signed testpilot-darwin-$a/testpilot; done
-      # The certificate goes into a keychain made for this job, with a
-      # random password, and only codesign may use its key.
-      - name: Open a keychain
-        env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-        run: |
-          keychain=$RUNNER_TEMP/release.keychain-db
-          password=$(openssl rand -base64 32)
-          echo "::add-mask::$password"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          base64 --decode -o "$RUNNER_TEMP/cert.p12" <<<"$MACOS_CERT_P12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain"
-      - name: Sign
-        run: |
-          keychain=$RUNNER_TEMP/release.keychain-db
-          id=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: .* \(3T946GNZF6\)"$/ {print $2}')
-          if [ "$(grep -c . <<<"$id")" != 1 ]; then
-            echo "::error::The certificate must hold one Developer ID Application identity of team 3T946GNZF6."
-            exit 1
-          fi
-          for f in signed/*/testpilot; do
-            codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$id" "$f"
-            codesign --verify --strict "$f"
-          done
-      # Apple's notary service usually answers within minutes, but can take
-      # longer, so notarytool waits at most an hour.
-      - name: Notarize
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          ditto -c -k signed notarize.zip
-          xcrun notarytool submit notarize.zip --apple-id "$APPLE_ID" --team-id 3T946GNZF6 --password "$APPLE_APP_PASSWORD" --wait --timeout 1h | tee notarize.txt || true
-          status=$(awk '$1 == "status:" {sub(/^[ \t]*status: /, ""); s = $0} END {print s}' notarize.txt)
-          if [ "$status" != Accepted ]; then
-            echo "::error::Apple's notarization ended ${status:-without an answer within the hour}, not Accepted. Once Apple has answered, run the failed jobs again from this run's page, which GitHub allows for 30 days."
-            exit 1
-          fi
-          for f in signed/*/testpilot; do codesign --verify --strict -R=notarized --check-notarization "$f"; done
+      - uses: ./.github/actions/sign-macos
+        with:
+          folder: signed
+          cert-p12: ${{ secrets.MACOS_CERT_P12 }}
+          cert-password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          apple-app-password: ${{ secrets.APPLE_APP_PASSWORD }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-macos
           path: signed
           retention-days: 30
-      # always() runs this after a failed step and when the run is
-      # cancelled, within the five minutes GitHub gives a cancelled run.
-      # The runner is destroyed after the job either way.
-      - name: Remove the keychain
-        if: always()
-        run: |
-          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
-          rm -f "$RUNNER_TEMP/cert.p12"
 
   publish:
     needs: [windows, macos]
@@ -179,20 +119,11 @@ jobs:
           merge-multiple: true
       - name: Put the signed programs in their archives
         run: release/repack.sh signed dist
-      # The key comes in on standard input and the passphrase on a file
-      # descriptor, so neither is ever on a command line.
-      - name: Sign checksums.txt
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          export GNUPGHOME=$RUNNER_TEMP/gnupg
-          mkdir -m 700 "$GNUPGHOME"
-          gpg --batch --quiet --import <<<"$GPG_PRIVATE_KEY"
-          gpg --batch --pinentry-mode loopback --passphrase-fd 3 --armor --detach-sign dist/checksums.txt 3<<<"$GPG_PASSPHRASE"
-          gpgconf --kill all
-          rm -r "$GNUPGHOME"
-          gpgv --keyring ./release/key.gpg dist/checksums.txt.asc dist/checksums.txt
+      - uses: ./.github/actions/sign-sums
+        with:
+          file: dist/checksums.txt
+          key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}

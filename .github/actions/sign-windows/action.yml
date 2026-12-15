@@ -1,0 +1,48 @@
+name: sign-windows
+description: Signs every .exe in a folder with Azure Artifact Signing, and checks each signature.
+# The release workflows of Testpilot run this in the environment release,
+# whose OIDC subject the Azure app trusts, in a job that may write an id
+# token. It needs the folder's programs and nothing else.
+inputs:
+  folder:
+    description: The folder under the workspace that holds the programs.
+    required: true
+  client-id:
+    required: true
+  tenant-id:
+    required: true
+  subscription-id:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
+    - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      with:
+        endpoint: https://eus.codesigning.azure.net/
+        signing-account-name: testpilot-ci
+        certificate-profile-name: testpilot
+        files-folder: ${{ github.workspace }}\${{ inputs.folder }}
+        files-folder-filter: exe
+        files-folder-recurse: true
+        exclude-environment-credential: true
+    # The certificate lasts three days, so the signature must carry a
+    # timestamp to stay valid.
+    - name: Check the signatures
+      shell: pwsh
+      env:
+        FOLDER: ${{ inputs.folder }}
+      run: |
+        $all = Get-ChildItem -Recurse -File -Filter *.exe $env:FOLDER
+        if (-not $all) { throw "$env:FOLDER holds no program" }
+        foreach ($f in $all) {
+          $s = Get-AuthenticodeSignature $f.FullName
+          $name = $s.SignerCertificate.GetNameInfo('SimpleName', $false)
+          if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate -or $name -ne 'Alex Gaetano Padula') {
+            throw "$($f.Name) is $($s.Status), signed by $name"
+          }
+        }
