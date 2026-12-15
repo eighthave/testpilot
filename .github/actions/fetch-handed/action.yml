@@ -1,11 +1,13 @@
 name: fetch-handed
-description: Fetches programs handed over for signing, and checks them against the sum in the tag that started the run.
-# The tag that starts cloud-sign.yml is annotated, and its message is the
-# sha256 of the checksums.txt that the build handed over. Nothing is kept
-# unless checksums.txt has that sum and each program its own line in it, so
+description: Fetches programs handed over for signing, and checks them against the sum that the run's tag names.
+# Nothing is kept unless the handed-over checksums.txt has the sum that the
+# draft job read once from the tag, and each program its own line in it, so
 # whoever could write where the programs are handed over cannot have other
 # programs signed. Only names, sizes and sums are printed.
 inputs:
+  sum:
+    description: The sha256 of the checksums.txt that was handed over, as the draft job read it from the tag.
+    required: true
   names:
     description: The programs to fetch, by name, with spaces between.
     required: true
@@ -24,13 +26,11 @@ runs:
         NAMES: ${{ inputs.names }}
         TO: ${{ inputs.to }}
         HANDED: ${{ inputs.token }}
-        GH_TOKEN: ${{ github.token }}
         TAG: ${{ github.ref_name }}
+        SUM: ${{ inputs.sum }}
       run: |
-        ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
-        [ "${ref% *}" = tag ] || { echo "::error::$TAG is not an annotated tag, so it names no sum."; exit 1; }
-        want=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#* }" --jq .message | tr -d '[:space:]')
-        [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The message of $TAG is not one sha256."; exit 1; }
+        want=$SUM
+        [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The sum that $TAG names is not one sha256."; exit 1; }
         sums=$RUNNER_TEMP/handed
         mkdir "$sums" "$TO"
         args=(-p checksums.txt)

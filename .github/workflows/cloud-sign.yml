@@ -23,10 +23,15 @@ jobs:
     permissions:
       contents: write
     timeout-minutes: 5
+    # The tag is read once, here, so that a tag moved while the run waits
+    # for approval changes nothing in it.
+    outputs:
+      sum: ${{ steps.draft.outputs.sum }}
     steps:
       # The owner compares this sum with the one his build printed before he
       # approves. A run again finds the draft it made before.
       - name: Make the draft
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -34,7 +39,10 @@ jobs:
         run: |
           ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
           [ "${ref% *}" = tag ] || { echo "::error::$TAG is not an annotated tag, so it names no sum."; exit 1; }
-          echo "$TAG names the checksums.txt whose sha256 is $(gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message)"
+          sum=$(gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message | tr -d '[:space:]')
+          [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The message of $TAG is not one sha256."; exit 1; }
+          echo "$TAG names the checksums.txt whose sha256 is $sum"
+          echo "sum=$sum" >> "$GITHUB_OUTPUT"
           gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true ||
             gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes ""
 
@@ -42,6 +50,8 @@ jobs:
     needs: draft
     runs-on: windows-latest
     environment: release
+    outputs:
+      signed: ${{ steps.signed.outputs.sums }}
     permissions:
       contents: write
       id-token: write
@@ -50,6 +60,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/fetch-handed
         with:
+          sum: ${{ needs.draft.outputs.sum }}
           names: testpilot-cloud-windows-amd64.exe testpilot-cloud-windows-arm64.exe
           to: signed
           token: ${{ secrets.CLOUD_BUILDS_READ }}
@@ -59,6 +70,15 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # The sums of what this job signed go to publish as the job's outputs,
+      # which nothing outside this run can write, so that publish signs the
+      # sums of these files and of no other put in the draft meanwhile.
+      - name: Note what was signed
+        id: signed
+        shell: bash
+        run: |
+          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          { echo 'sums<<END'; for f in signed/*; do echo "$(sum "$f")  ${f#signed/}"; done; echo END; } >> "$GITHUB_OUTPUT"
       - name: Put them in the draft
         shell: bash
         env:
@@ -70,6 +90,8 @@ jobs:
     needs: draft
     runs-on: macos-latest
     environment: release
+    outputs:
+      signed: ${{ steps.signed.outputs.sums }}
     permissions:
       contents: write
     timeout-minutes: 90
@@ -77,6 +99,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/fetch-handed
         with:
+          sum: ${{ needs.draft.outputs.sum }}
           names: testpilot-cloud-darwin-amd64 testpilot-cloud-darwin-arm64
           to: signed
           token: ${{ secrets.CLOUD_BUILDS_READ }}
@@ -87,6 +110,15 @@ jobs:
           cert-password: ${{ secrets.MACOS_CERT_PASSWORD }}
           apple-id: ${{ secrets.APPLE_ID }}
           apple-app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+      # The sums of what this job signed go to publish as the job's outputs,
+      # which nothing outside this run can write, so that publish signs the
+      # sums of these files and of no other put in the draft meanwhile.
+      - name: Note what was signed
+        id: signed
+        shell: bash
+        run: |
+          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          { echo 'sums<<END'; for f in signed/*; do echo "$(sum "$f")  ${f#signed/}"; done; echo END; } >> "$GITHUB_OUTPUT"
       - name: Put them in the draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,7 +126,7 @@ jobs:
         run: gh release upload "$TAG" signed/* --clobber
 
   publish:
-    needs: [windows, macos]
+    needs: [draft, windows, macos]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -104,16 +136,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/fetch-handed
         with:
+          sum: ${{ needs.draft.outputs.sum }}
           names: testpilot-cloud-linux-amd64 testpilot-cloud-linux-arm64
           to: final
           token: ${{ secrets.CLOUD_BUILDS_READ }}
+      # Each signed program is taken from the draft only if it is the one
+      # that windows or macos of this run signed, by the sums they gave.
       - name: Write the sums of all six
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          SIGNED: |
+            ${{ needs.windows.outputs.signed }}
+            ${{ needs.macos.outputs.signed }}
         run: |
-          gh release download "$TAG" -D final -p 'testpilot-cloud-windows-*' -p 'testpilot-cloud-darwin-*'
-          [ "$(ls final | wc -l)" = 6 ] || { echo "::error::The draft lacks a signed program. Run the failed jobs again."; exit 1; }
+          mkdir signed
+          gh release download "$TAG" -D signed -p 'testpilot-cloud-windows-*' -p 'testpilot-cloud-darwin-*'
+          [ "$(ls signed | wc -l)" = 4 ] || { echo "::error::The draft has not the four signed programs. Run the failed jobs again."; exit 1; }
+          for f in signed/*; do
+            name=${f#signed/}
+            want=$(awk -v n="$name" '$2 == n {print $1}' <<<"$SIGNED")
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            [[ $want =~ ^[0-9a-f]{64}$ && $got = "$want" ]] || { echo "::error::$name in the draft is not the one that this run signed."; exit 1; }
+            mv "$f" final/
+          done
           (cd final && sha256sum * > checksums.txt && cat checksums.txt)
       - uses: ./.github/actions/sign-sums
         with:
