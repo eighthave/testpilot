@@ -12,8 +12,9 @@ name: cloud-sign
 #
 # No checkout keeps its token, and no step uses a cache that another run
 # could have written. The environment release allows the tags v* and
-# cloud-v* and needs the owner's approval. It holds CLOUD_BUILDS_READ, which may read the hand-over
-# and nothing else, beside the secrets of Testpilot's own release.
+# cloud-v* and needs the owner's approval. It holds CLOUD_BUILDS_READ,
+# which may read the hand-over and nothing else, beside the secrets of
+# Testpilot's own release.
 on:
   push:
     tags: ['cloud-v*']
@@ -30,7 +31,10 @@ jobs:
       sum: ${{ steps.draft.outputs.sum }}
     steps:
       # The owner compares this sum with the one his build printed before he
-      # approves. A run again finds the draft it made before.
+      # approves. The draft's notes name the tag it was made for, so a run
+      # again finds the draft it made before, and a draft left by an
+      # earlier tag of the same name is refused. A version is never built
+      # twice, and a second try takes the next rc number.
       - name: Make the draft
         id: draft
         env:
@@ -44,8 +48,12 @@ jobs:
           [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The message of $TAG is not one sha256."; exit 1; }
           echo "$TAG names the checksums.txt whose sha256 is $sum"
           echo "sum=$sum" >> "$GITHUB_OUTPUT"
-          gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true ||
-            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "" >/dev/null
+          made="Signed for the tag object ${ref#* }."
+          if was=$(gh release view "$TAG" --json isDraft,body --jq 'if .isDraft then .body else "a published release" end' 2>/dev/null); then
+            [ "$was" = "$made" ] || { echo "::error::There is already a release $TAG that this tag did not make. Take the next rc number."; exit 1; }
+          else
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "$made" >/dev/null
+          fi
 
   windows:
     needs: draft

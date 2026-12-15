@@ -34,7 +34,7 @@ func TestSigningKeepsNoTokenNorCache(t *testing.T) {
 	if !strings.Contains(read(".github/actions/sign-windows/action.yml"), "cache-dependencies: false\n") {
 		t.Error("sign-windows takes its tools from a cache")
 	}
-	if !strings.Contains(sign, `--notes "" >/dev/null`) {
+	if !strings.Contains(sign, `--notes "$made" >/dev/null`) {
 		t.Error("the draft's address is printed")
 	}
 	for _, job := range []string{"\n  windows:", "\n  macos:"} {

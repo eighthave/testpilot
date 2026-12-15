@@ -57,8 +57,8 @@ func fakeGH(t *testing.T, bin, kind, message, handed, draft string) {
 case "$1 $2" in
 "api repos/testpilot-ci/testpilot/git/ref/tags/cloud-v1.0.0") [ "$GH_TOKEN" = own ] && echo "` + kind + ` abc" ;;
 "api repos/testpilot-ci/testpilot/git/tags/abc") [ "$GH_TOKEN" = own ] && printf '%s\n' "` + message + `" ;;
-"release view") exit 1 ;;
-"release create") echo https://github.com/testpilot-ci/testpilot/releases/tag/untagged-x ;;
+"release view") [ "$GH_TOKEN" = own ] && [ -f ` + draft + `/notes ] && cat ` + draft + `/notes ;;
+"release create") [ "$GH_TOKEN" = own ] && [ "$*" = "release create cloud-v1.0.0 --draft --verify-tag --title cloud-v1.0.0 --notes Signed for the tag object abc." ] && touch ` + draft + `/made && echo https://github.com/testpilot-ci/testpilot/releases/tag/untagged-x ;;
 "release download")
   tag=$3; shift 3
   if [ "$1 $2" = "-R testpilot-ci/cloud-builds" ]; then
@@ -83,7 +83,9 @@ esac
 }
 
 // The draft job reads the tag once, and gives the sum in its message to the
-// jobs after it, and only one sum, of an annotated tag.
+// jobs after it, and only one sum, of an annotated tag. It makes a draft
+// that names the tag, keeps one that names it and refuses any other
+// release of that name.
 func TestDraftReadsTheTag(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake gh is a shell script")
@@ -104,8 +106,27 @@ func TestDraftReadsTheTag(t *testing.T) {
 			fakeGH(t, filepath.Join(dir, "bin"), c.kind, c.message, dir, dir)
 			out, err := script(t, dir, filepath.Join(dir, "bin"), text, "GH_TOKEN=own", "GH_REPO=testpilot-ci/testpilot", "TAG=cloud-v1.0.0")
 			given, _ := os.ReadFile(filepath.Join(dir, "output"))
-			if strings.HasPrefix(c.says, "sum=") != (err == nil) || !strings.Contains(out+string(given), c.says) {
+			_, made := os.Stat(filepath.Join(dir, "made"))
+			if strings.HasPrefix(c.says, "sum=") != (err == nil) || !strings.Contains(out+string(given), c.says) || (made == nil) != (err == nil) || strings.Contains(out, "untagged") {
 				t.Errorf("it said %q and gave %q, %v", out, given, err)
+			}
+		})
+	}
+	for _, c := range []struct{ name, notes, says string }{
+		{"its own draft", "Signed for the tag object abc.", "sum=" + sum},
+		{"a draft of an earlier tag", "Signed for the tag object def.", "There is already a release cloud-v1.0.0 that this tag did not make"},
+		{"a draft with no notes", "", "There is already a release cloud-v1.0.0 that this tag did not make"},
+		{"a published release", "a published release", "There is already a release cloud-v1.0.0 that this tag did not make"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			os.WriteFile(filepath.Join(dir, "notes"), []byte(c.notes+"\n"), 0o644)
+			fakeGH(t, filepath.Join(dir, "bin"), "tag", sum, dir, dir)
+			out, err := script(t, dir, filepath.Join(dir, "bin"), text, "GH_TOKEN=own", "GH_REPO=testpilot-ci/testpilot", "TAG=cloud-v1.0.0")
+			given, _ := os.ReadFile(filepath.Join(dir, "output"))
+			_, made := os.Stat(filepath.Join(dir, "made"))
+			if strings.HasPrefix(c.says, "sum=") != (err == nil) || !strings.Contains(out+string(given), c.says) || made == nil {
+				t.Errorf("it said %q and gave %q, %v, made %v", out, given, err, made == nil)
 			}
 		})
 	}
