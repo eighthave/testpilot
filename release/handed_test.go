@@ -57,6 +57,9 @@ func fakeGH(t *testing.T, bin, kind, message, handed, draft string) {
 case "$1 $2" in
 "api repos/testpilot-ci/testpilot/git/ref/tags/cloud-v1.0.0") [ "$GH_TOKEN" = own ] && echo "` + kind + ` abc" ;;
 "api repos/testpilot-ci/testpilot/git/tags/abc") [ "$GH_TOKEN" = own ] && printf '%s\n' "` + message + `" ;;
+"api repos/testpilot-ci/testpilot/releases") [ "$GH_TOKEN" = own ] && [ "$3 $4 $5" = '--paginate --jq [.[] | select(.tag_name == "cloud-v1.0.0")] | length' ] || exit 1
+  [ -f ` + draft + `/lookup-fails ] && exit 1
+  if [ -f ` + draft + `/count ]; then cat ` + draft + `/count; elif [ -f ` + draft + `/notes ]; then echo 1; else echo 0; fi ;;
 "release view") [ "$GH_TOKEN" = own ] && [ -f ` + draft + `/notes ] && cat ` + draft + `/notes ;;
 "release create") [ "$GH_TOKEN" = own ] && [ "$*" = "release create cloud-v1.0.0 --draft --verify-tag --title cloud-v1.0.0 --notes Signed for the tag object abc." ] && touch ` + draft + `/made && echo https://github.com/testpilot-ci/testpilot/releases/tag/untagged-x ;;
 "release download")
@@ -117,10 +120,20 @@ func TestDraftReadsTheTag(t *testing.T) {
 		{"a draft of an earlier tag", "Signed for the tag object def.", "There is already a release cloud-v1.0.0 that this tag did not make"},
 		{"a draft with no notes", "", "There is already a release cloud-v1.0.0 that this tag did not make"},
 		{"a published release", "a published release", "There is already a release cloud-v1.0.0 that this tag did not make"},
+		{"two drafts of the name", "Signed for the tag object abc.", "There are 2 releases named cloud-v1.0.0"},
+		{"a lookup that fails", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			os.WriteFile(filepath.Join(dir, "notes"), []byte(c.notes+"\n"), 0o644)
+			switch c.name {
+			case "two drafts of the name":
+				os.WriteFile(filepath.Join(dir, "count"), []byte("1\n1\n"), 0o644)
+			case "a lookup that fails":
+				os.WriteFile(filepath.Join(dir, "lookup-fails"), nil, 0o644)
+			}
+			if c.name != "a lookup that fails" {
+				os.WriteFile(filepath.Join(dir, "notes"), []byte(c.notes+"\n"), 0o644)
+			}
 			fakeGH(t, filepath.Join(dir, "bin"), "tag", sum, dir, dir)
 			out, err := script(t, dir, filepath.Join(dir, "bin"), text, "GH_TOKEN=own", "GH_REPO=testpilot-ci/testpilot", "TAG=cloud-v1.0.0")
 			given, _ := os.ReadFile(filepath.Join(dir, "output"))

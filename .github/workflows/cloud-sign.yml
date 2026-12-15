@@ -49,11 +49,17 @@ jobs:
           echo "$TAG names the checksums.txt whose sha256 is $sum"
           echo "sum=$sum" >> "$GITHUB_OUTPUT"
           made="Signed for the tag object ${ref#* }."
-          if was=$(gh release view "$TAG" --json isDraft,body --jq 'if .isDraft then .body else "a published release" end' 2>/dev/null); then
+          # What stands under the name is counted, so that a lookup that
+          # fails stops the run and never makes a second draft.
+          n=$(gh api "repos/$GH_REPO/releases" --paginate --jq "[.[] | select(.tag_name == \"$TAG\")] | length" | awk '{n += $1} END {print n + 0}')
+          case $n in
+          0) gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "$made" >/dev/null ;;
+          1)
+            was=$(gh release view "$TAG" --json isDraft,body --jq 'if .isDraft then .body else "a published release" end')
             [ "$was" = "$made" ] || { echo "::error::There is already a release $TAG that this tag did not make. Take the next rc number."; exit 1; }
-          else
-            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "$made" >/dev/null
-          fi
+            ;;
+          *) echo "::error::There are $n releases named $TAG. Delete those this tag did not make, or take the next rc number."; exit 1 ;;
+          esac
 
   windows:
     needs: draft
