@@ -44,3 +44,19 @@ func TestSigningKeepsNoTokenNorCache(t *testing.T) {
 		}
 	}
 }
+
+// The Windows signing refuses a program unless it carries the usage of the
+// profile and chains to the root that Testpilot Cloud's get.ps1 requires,
+// both read from the signer of the public v1.0.0-rc.1.
+func TestSignWindowsPins(t *testing.T) {
+	b, _ := os.ReadFile("../.github/actions/sign-windows/action.yml")
+	for _, want := range []string{
+		"$usage = '1.3.6.1.4.1.311.97.37953757.883866222.72522436.85982271'",
+		"$root = 'F40042E2E5F7E8EF8189FED15519AECE42C3BFA2'",
+		"-or $c.EnhancedKeyUsageList.ObjectId -notcontains $usage -or $top -ne $root -or $name -ne 'Alex Gaetano Padula') {",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("sign-windows does not have %s", want)
+		}
+	}
+}

@@ -40,12 +40,24 @@ runs:
       env:
         FOLDER: ${{ inputs.folder }}
       run: |
+        # As Testpilot Cloud's get.ps1 checks it, so that a program its
+        # customers would refuse is refused here. The usage is the one that
+        # Artifact Signing gives the profile testpilot alone, and changes
+        # only if that profile is deleted and made again. The root is
+        # Microsoft Identity Verification Root Certificate Authority 2020.
+        $usage = '1.3.6.1.4.1.311.97.37953757.883866222.72522436.85982271'
+        $root = 'F40042E2E5F7E8EF8189FED15519AECE42C3BFA2'
         $all = Get-ChildItem -Recurse -File -Filter *.exe $env:FOLDER
         if (-not $all) { throw "$env:FOLDER holds no program" }
         foreach ($f in $all) {
           $s = Get-AuthenticodeSignature $f.FullName
-          $name = $s.SignerCertificate.GetNameInfo('SimpleName', $false)
-          if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate -or $name -ne 'Alex Gaetano Padula') {
-            throw "$($f.Name) is $($s.Status), signed by $name"
+          $c = $s.SignerCertificate
+          $name = $c.GetNameInfo('SimpleName', $false)
+          $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+          $chain.ChainPolicy.RevocationMode = 'NoCheck'
+          [void]$chain.Build($c)
+          $top = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.Thumbprint
+          if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate -or $c.EnhancedKeyUsageList.ObjectId -notcontains $usage -or $top -ne $root -or $name -ne 'Alex Gaetano Padula') {
+            throw "$($f.Name) is $($s.Status), signed by $name under the root $top"
           }
         }
