@@ -30,11 +30,13 @@ runs:
         SUM: ${{ inputs.sum }}
       # macOS's own sha256sum reads no list on standard input, so each sum
       # is taken alone, with shasum where there is no sha256sum, and the
-      # words compared. An empty sum matches nothing.
+      # words compared. An empty sum matches nothing. sha256sum puts a
+      # backslash before the sum of a file whose path has one, as each has
+      # on Windows, and it is taken off.
       run: |
         want=$SUM
         [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The sum that $TAG names is not one sha256."; exit 1; }
-        sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+        sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1 | tr -d '\\'; }
         sums=$RUNNER_TEMP/handed
         mkdir "$sums" "$TO"
         args=(-p checksums.txt)

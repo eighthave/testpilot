@@ -242,7 +242,13 @@ func TestFetchHanded(t *testing.T) {
 				fakeGH(t, bin, "tag", c.h.sum, from, dir)
 				cmd := exec.Command(filepath.Join(bin, "bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", text)
 				cmd.Dir = dir
-				cmd.Env = []string{"PATH=" + bin, "RUNNER_TEMP=" + t.TempDir(), "NAMES=" + c.names, "TO=final", "HANDED=handed", "TAG=cloud-v1.0.0", "SUM=" + c.h.sum}
+				// GitHub's Windows names its folder so, and sha256sum puts a
+				// backslash before the sum of a file whose path has one.
+				temp := filepath.Join(t.TempDir(), `D:\a\_temp`)
+				if err := os.Mkdir(temp, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				cmd.Env = []string{"PATH=" + bin, "RUNNER_TEMP=" + temp, "NAMES=" + c.names, "TO=final", "HANDED=handed", "TAG=cloud-v1.0.0", "SUM=" + c.h.sum}
 				b, err := cmd.CombinedOutput()
 				out := string(b)
 				kept, _ := os.ReadDir(filepath.Join(dir, "final"))

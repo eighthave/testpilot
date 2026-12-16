@@ -94,7 +94,7 @@ jobs:
         id: signed
         shell: bash
         run: |
-          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1 | tr -d '\\'; }
           { echo 'sums<<END'; for f in signed/*; do echo "$(sum "$f")  ${f#signed/}"; done; echo END; } >> "$GITHUB_OUTPUT"
       - name: Put them in the draft
         shell: bash
@@ -136,7 +136,7 @@ jobs:
         id: signed
         shell: bash
         run: |
-          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1 | tr -d '\\'; }
           { echo 'sums<<END'; for f in signed/*; do echo "$(sum "$f")  ${f#signed/}"; done; echo END; } >> "$GITHUB_OUTPUT"
       - name: Put them in the draft
         env:
